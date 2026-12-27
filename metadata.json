@@ -1,0 +1,6 @@
+{
+  "name": "ProofPay",
+  "description": "Milestone-based freelance escrow platform that releases testnet payment one feature at a time after agreed automated tests pass.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

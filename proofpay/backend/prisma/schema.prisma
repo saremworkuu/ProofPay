@@ -1,0 +1,215 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  client
+  developer
+  reviewer
+  admin
+}
+
+enum ProjectState {
+  Draft
+  Agreed
+  Funded
+  Active
+  Completed
+  Cancelled
+}
+
+enum FeatureState {
+  Pending
+  SubmittedFailed
+  Passed
+  Disputed
+  Paid
+  Refunded
+  Reclaimed
+}
+
+enum DisputeStatus {
+  Open
+  ResolvedPayDeveloper
+  ResolvedRefundClient
+}
+
+model User {
+  id                     String   @id @default(cuid())
+  wallet                 String   @unique
+  role                   UserRole @default(client)
+  displayName            String
+  skills                 String[] @default([])
+  bio                    String   @default("")
+  githubUrl              String   @default("")
+  reviewerApproved       Boolean  @default(false)
+  reviewerSpecialty      String?
+  notifyEmail            String?
+  emailEnabled           Boolean  @default(false)
+  onSubmission           Boolean  @default(true)
+  onTestResult           Boolean  @default(true)
+  onReviewWindowEnding   Boolean  @default(true)
+  onDisputeOpened        Boolean  @default(true)
+  onPaymentReleased      Boolean  @default(true)
+  onboarded              Boolean  @default(false)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  clientProjects         Project[]       @relation("ClientProjects")
+  developerProjects      Project[]       @relation("DeveloperProjects")
+  reviewerProjects       Project[]       @relation("ReviewerProjects")
+  changeRequests         ChangeRequest[]
+  openedDisputes         Dispute[]       @relation("OpenedDisputes")
+  assignedDisputes       Dispute[]       @relation("AssignedDisputes")
+}
+
+model AuthNonce {
+  id        String    @id @default(cuid())
+  wallet    String
+  nonce     String    @unique
+  message   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([wallet])
+}
+
+model Project {
+  id                String       @id @default(cuid())
+  onChainProjectId  String?      @unique
+  title             String
+  summary           String
+  repoUrl           String
+  tokenSymbol       String       @default("tUSDC")
+  networkName       String       @default("Sepolia Testnet")
+  contractAddress   String
+  state             ProjectState @default(Draft)
+  budget            Decimal      @db.Decimal(18, 6)
+  lockedAmount      Decimal      @default(0) @db.Decimal(18, 6)
+  reviewWindowDays  Int          @default(5)
+  gracePeriodDays   Int          @default(3)
+  clientAccepted    Boolean      @default(true)
+  developerAccepted Boolean      @default(false)
+  fundingTxHash     String?
+  fundedAt          DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  clientId          String
+  client            User         @relation("ClientProjects", fields: [clientId], references: [id])
+  developerId       String
+  developer         User         @relation("DeveloperProjects", fields: [developerId], references: [id])
+  reviewerId        String
+  reviewer          User         @relation("ReviewerProjects", fields: [reviewerId], references: [id])
+
+  features          Feature[]
+  changeRequests    ChangeRequest[]
+  disputes          Dispute[]
+
+  @@index([clientId])
+  @@index([developerId])
+  @@index([reviewerId])
+  @@index([state])
+}
+
+model Feature {
+  id                  String          @id @default(cuid())
+  projectId           String
+  project             Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  order               Int
+  title               String
+  description         String
+  price               Decimal         @db.Decimal(18, 6)
+  deadline            DateTime
+  specHash            String
+  state               FeatureState    @default(Pending)
+  submittedRepoUrl    String?
+  submittedCommit     String?
+  submittedAt         DateTime?
+  reviewWindowEndsAt  DateTime?
+  settlementTxHash    String?
+  settledAt           DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  checks              TestCheckSpec[]
+  reports             TestReport[]
+  disputes            Dispute[]
+
+  @@unique([projectId, order])
+  @@index([state])
+}
+
+model TestCheckSpec {
+  id          String   @id @default(cuid())
+  featureId   String
+  feature     Feature  @relation(fields: [featureId], references: [id], onDelete: Cascade)
+  name        String
+  description String
+  command     String
+}
+
+model TestReport {
+  id                String   @id @default(cuid())
+  featureId         String
+  feature           Feature  @relation(fields: [featureId], references: [id], onDelete: Cascade)
+  commitHash        String
+  repoUrl           String
+  overallPassed     Boolean
+  totalDurationMs   Int
+  checksJson        Json
+  nonce             BigInt
+  sigDeadline       BigInt
+  attesterSignature String
+  executedAt        DateTime @default(now())
+
+  @@unique([featureId, nonce])
+}
+
+model ChangeRequest {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  message   String
+  createdAt DateTime @default(now())
+}
+
+model Dispute {
+  id               String        @id @default(cuid())
+  projectId        String
+  project          Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  featureId        String
+  feature          Feature       @relation(fields: [featureId], references: [id], onDelete: Cascade)
+  checkName        String
+  checkIdHash      String
+  reason           String
+  evidenceUrl      String?
+  status           DisputeStatus @default(Open)
+  resolutionNote   String?
+  resolutionTxHash String?
+  createdAt        DateTime      @default(now())
+  resolvedAt       DateTime?
+
+  openedById       String
+  openedBy         User          @relation("OpenedDisputes", fields: [openedById], references: [id])
+  reviewerId       String
+  reviewer         User          @relation("AssignedDisputes", fields: [reviewerId], references: [id])
+
+  @@index([reviewerId, status])
+}
+
+model SystemSettings {
+  id                Int      @id @default(1)
+  newProjectsPaused Boolean  @default(false)
+  pauseReason       String   @default("")
+  updatedByWallet   String?
+  updatedAt         DateTime @updatedAt
+}

@@ -1,0 +1,13 @@
+name: ProofPay Test Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Verify agreed tests (placeholder)
+        run: echo "Placeholder workflow for ProofPay test runner"

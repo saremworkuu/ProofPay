@@ -1,0 +1,147 @@
+import { Router } from 'express';
+import { ethers } from 'ethers';
+import { prisma } from '../services/prisma';
+import { AppError, asyncHandler } from '../middleware/errors';
+
+export const recordsRouter = Router();
+
+/**
+ * Public verified track record endpoint.
+ * Intentionally excludes ALL private project titles, feature titles, descriptions,
+ * repository links, test logs, counterparty names, and email addresses.
+ */
+recordsRouter.get(
+  '/:wallet',
+  asyncHandler(async (req, res) => {
+    const rawWallet = req.params.wallet?.trim() ?? '';
+    if (!ethers.isAddress(rawWallet)) {
+      throw new AppError(400, 'Please provide a valid wallet address.');
+    }
+
+    const checksummed = ethers.getAddress(rawWallet);
+    const walletLower = checksummed.toLowerCase();
+
+    const user = await prisma.user.findUnique({
+      where: { wallet: walletLower },
+      select: {
+        id: true,
+        wallet: true,
+        displayName: true,
+        role: true,
+        skills: true,
+        reviewerApproved: true,
+        createdAt: true,
+      },
+    });
+
+    if (!user) {
+      res.json({
+        wallet: checksummed,
+        found: false,
+        summary: {
+          totalSettled: 0,
+          paidCount: 0,
+          refundedCount: 0,
+          reclaimedCount: 0,
+          onTimeRate: null,
+        },
+        history: [],
+      });
+      return;
+    }
+
+    const settledFeatures = await prisma.feature.findMany({
+      where: {
+        state: { in: ['Paid', 'Refunded', 'Reclaimed'] },
+        project: {
+          OR: [
+            { clientId: user.id },
+            { developerId: user.id },
+            { reviewerId: user.id },
+          ],
+        },
+      },
+      select: {
+        id: true,
+        order: true,
+        price: true,
+        state: true,
+        deadline: true,
+        submittedAt: true,
+        settledAt: true,
+        settlementTxHash: true,
+        project: {
+          select: {
+            id: true,
+            tokenSymbol: true,
+            clientId: true,
+            developerId: true,
+            reviewerId: true,
+          },
+        },
+      },
+      orderBy: { settledAt: 'desc' },
+    });
+
+    let paidCount = 0;
+    let refundedCount = 0;
+    let reclaimedCount = 0;
+    let onTimeCount = 0;
+
+    const history = settledFeatures.map((f) => {
+      if (f.state === 'Paid') {
+        paidCount += 1;
+        if (f.submittedAt && f.submittedAt.getTime() <= f.deadline.getTime()) {
+          onTimeCount += 1;
+        }
+      } else if (f.state === 'Refunded') {
+        refundedCount += 1;
+      } else if (f.state === 'Reclaimed') {
+        reclaimedCount += 1;
+      }
+
+      const role =
+        f.project.developerId === user.id
+          ? 'developer'
+          : f.project.clientId === user.id
+            ? 'client'
+            : 'reviewer';
+
+      const escrowRef = f.project.id.slice(-6).toUpperCase();
+
+      return {
+        reference: `Escrow #${escrowRef} · Milestone #${f.order}`,
+        role,
+        status: f.state,
+        amount: f.price.toString(),
+        tokenSymbol: f.project.tokenSymbol,
+        settledAt: f.settledAt,
+        txHash: f.settlementTxHash,
+      };
+    });
+
+    const totalSettled = history.length;
+    const onTimeRate =
+      paidCount > 0 ? Math.round((onTimeCount / paidCount) * 100) : null;
+
+    res.json({
+      wallet: checksummed,
+      found: true,
+      profile: {
+        displayName: user.displayName,
+        role: user.role,
+        skills: user.skills,
+        reviewerApproved: user.reviewerApproved,
+        memberSince: user.createdAt,
+      },
+      summary: {
+        totalSettled,
+        paidCount,
+        refundedCount,
+        reclaimedCount,
+        onTimeRate,
+      },
+      history,
+    });
+  })
+);

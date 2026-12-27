@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  /* Fonts */
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Colors — neutral canvas, structural surfaces, primary ink */
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f5f9;
+  --color-border-subtle: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+  --color-ink-primary: #0f172a;
+  --color-ink-secondary: #475569;
+  --color-ink-muted: #64748b;
+
+  /* Brand & action accent */
+  --color-brand: #0f172a;
+  --color-brand-accent: #1d4ed8;
+  --color-brand-accent-hover: #1e40af;
+
+  /* Semantic status colors (always paired with plain text labels) */
+  --color-status-pending: #475569;
+  --color-status-active: #1d4ed8;
+  --color-status-passed: #15803d;
+  --color-status-warning: #b45309;
+  --color-status-disputed: #b91c1c;
+
+  /* Spacing scale tokens */
+  --spacing-page-x: 1.5rem;
+  --spacing-page-y: 2.5rem;
+  --spacing-section: 3rem;
+  --spacing-card: 1.5rem;
+  --spacing-card-compact: 1rem;
+  --spacing-control-h: 2.75rem;
+  --spacing-header-h: 4rem;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button, a, input, select, textarea {
+    outline-color: #1d4ed8;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
