@@ -1,0 +1,26 @@
+{
+  "name": "proofpay-test-runner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "tsx scripts/verify-tests.ts",
+    "run-checks": "tsx scripts/run-checks.ts",
+    "build-report": "tsx scripts/build-report.ts",
+    "send": "tsx scripts/send-result.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ethers": "^6.13.0",
+    "tsx": "^4.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

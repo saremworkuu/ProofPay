@@ -1,13 +1,153 @@
 name: ProofPay Test Runner
 
+# Dispatched by the ProofPay backend when a developer submits a feature.
+# This workflow lives in the ProofPay-controlled runner repository (this
+# folder is that repository's root), NOT in the developer's repo, so the
+# developer cannot edit how their work is tested.
+#
+# Required repository configuration:
+#   secrets.TEST_RUNNER_SECRET  shared secret, same value as backend TEST_RUNNER_SECRET
+#   vars.PROOFPAY_API_URL       public backend URL, e.g. https://api.proofpay.example
+
 on:
   workflow_dispatch:
+    inputs:
+      project_id:
+        description: ProofPay project id
+        required: true
+      feature_id:
+        description: ProofPay feature id
+        required: true
+      repo_url:
+        description: Submitted repository URL (https)
+        required: true
+      commit_hash:
+        description: Submitted commit hash (7-40 hex chars)
+        required: true
+      image:
+        description: Container image the checks run in
+        required: false
+        default: node:20-bookworm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proofpay-${{ inputs.project_id }}-${{ inputs.feature_id }}
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: ${{ inputs.project_id }}
+  FEATURE_ID: ${{ inputs.feature_id }}
+  REPO_URL: ${{ inputs.repo_url }}
+  COMMIT_HASH: ${{ inputs.commit_hash }}
 
 jobs:
+  # 1. Fetch the locked checks and prove they match the agreement fingerprint.
+  #    Holds the runner secret but never runs developer code.
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Verify agreed tests (placeholder)
-        run: echo "Placeholder workflow for ProofPay test runner"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Verify locked tests against agreement hash
+        env:
+          PROOFPAY_API_URL: ${{ vars.PROOFPAY_API_URL }}
+          TEST_RUNNER_SECRET: ${{ secrets.TEST_RUNNER_SECRET }}
+        run: |
+          npx tsx scripts/verify-tests.ts \
+            --project "$PROJECT_ID" --feature "$FEATURE_ID" \
+            --repo "$REPO_URL" --commit "$COMMIT_HASH" \
+            --out locked-spec.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: locked-spec
+          path: locked-spec.json
+          retention-days: 30
+
+  # 2. Run the locked checks on the exact submitted commit.
+  #    No secrets in this job; checks run in a no-network container.
+  test:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: locked-spec
+      - name: Check out submitted commit
+        id: target
+        run: |
+          set -euo pipefail
+          case "$REPO_URL" in https://*) ;; *) echo "::error::Repository URL must be https"; exit 1 ;; esac
+          echo "$COMMIT_HASH" | grep -Eq '^[0-9a-fA-F]{7,40}$' || { echo "::error::Invalid commit hash"; exit 1; }
+          git init -q target
+          cd target
+          git remote add origin "$REPO_URL"
+          if [ ${#COMMIT_HASH} -eq 40 ]; then
+            git fetch -q --depth 1 origin "$COMMIT_HASH"
+          else
+            git fetch -q --filter=blob:none origin '+refs/heads/*:refs/remotes/origin/*'
+          fi
+          git -c advice.detachedHead=false checkout -q "$COMMIT_HASH"
+          resolved="$(git rev-parse HEAD)"
+          case "$resolved" in "$(echo "$COMMIT_HASH" | tr 'A-F' 'a-f')"*) ;; *)
+            echo "::error::Checked out $resolved, which does not match $COMMIT_HASH"; exit 1 ;;
+          esac
+          echo "resolved=$resolved" >> "$GITHUB_OUTPUT"
+      - name: Pull sandbox image
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: docker pull "$IMAGE"
+      - name: Run locked checks (sandboxed)
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          npx tsx scripts/run-checks.ts \
+            --spec locked-spec.json --target target \
+            --image "$IMAGE" --sandbox docker --timeout-sec 600 \
+            --out results.json
+      - name: Build report
+        env:
+          RESOLVED: ${{ steps.target.outputs.resolved }}
+        run: |
+          npx tsx scripts/build-report.ts \
+            --spec locked-spec.json --results results.json \
+            --resolved-commit "$RESOLVED" --out report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: report.json
+          retention-days: 90
+
+  # 3. Hand the report to the backend, which validates it and signs the attestation.
+  report:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-report
+      - name: Send result to ProofPay attester
+        env:
+          PROOFPAY_API_URL: ${{ vars.PROOFPAY_API_URL }}
+          TEST_RUNNER_SECRET: ${{ secrets.TEST_RUNNER_SECRET }}
+        run: npx tsx scripts/send-result.ts --report report.json

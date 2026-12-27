@@ -2,10 +2,12 @@ import { Router } from 'express';
 import { prisma } from '../services/prisma';
 import { signTestResultAttestation } from '../services/attester';
 import {
+  dispatchTestRun,
   isValidCommitHash,
   isValidRepoUrl,
   verifyRunnerSecret,
 } from '../services/github';
+import { validateRunnerReport } from '../services/report-validation';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -80,10 +82,69 @@ featuresRouter.post(
       });
     });
 
+    // Start the locked tests (FR-4.2). Submission is saved even if dispatch fails,
+    // so the developer or an operator can retry the run.
+    const testRun = await dispatchTestRun({
+      projectId,
+      featureId,
+      repoUrl,
+      commitHash,
+    });
+
     res.json({
       feature: {
         ...updated,
         price: updated.price.toString(),
+      },
+      testRun,
+    });
+  })
+);
+
+/**
+ * Called strictly by the CI test runner (x-runner-secret) to fetch the locked
+ * checks and their agreement fingerprint before running anything (FR-4.3).
+ */
+featuresRouter.get(
+  '/:projectId/features/:featureId/spec',
+  asyncHandler(async (req, res) => {
+    if (!verifyRunnerSecret(req.header('x-runner-secret'))) {
+      throw new AppError(401, 'Unauthorized test runner request.', 'INVALID_RUNNER_SECRET');
+    }
+    const { projectId, featureId } = req.params;
+    const feature = await prisma.feature.findFirst({
+      where: { id: featureId, projectId },
+      include: {
+        project: { select: { state: true, repoUrl: true } },
+        // Creation order == agreement order; the spec hash depends on it.
+        checks: { orderBy: { id: 'asc' } },
+      },
+    });
+    if (!feature) throw new AppError(404, 'Feature not found.');
+    if (feature.project.state !== 'Funded' && feature.project.state !== 'Active') {
+      throw new AppError(409, 'Project is not accepting test runs.');
+    }
+    if (feature.state !== 'Pending' && feature.state !== 'SubmittedFailed') {
+      throw new AppError(409, 'Feature is not waiting for a test run.');
+    }
+    if (!feature.submittedCommit) {
+      throw new AppError(409, 'Feature has no submitted commit yet.', 'NO_SUBMISSION');
+    }
+
+    res.json({
+      spec: {
+        projectId,
+        featureId,
+        title: feature.title,
+        description: feature.description,
+        checks: feature.checks.map((c) => ({
+          name: c.name,
+          description: c.description,
+          command: c.command,
+        })),
+        specHash: feature.specHash,
+        repoUrl: feature.submittedRepoUrl ?? feature.project.repoUrl,
+        commitHash: feature.submittedCommit,
       },
     });
   })
@@ -110,6 +171,7 @@ featuresRouter.post(
 
     const feature = await prisma.feature.findFirst({
       where: { id: featureId, projectId },
+      include: { checks: { select: { name: true } } },
     });
     if (!feature) throw new AppError(404, 'Feature not found.');
     if (feature.state !== 'Pending' && feature.state !== 'SubmittedFailed') {
@@ -117,20 +179,27 @@ featuresRouter.post(
     }
 
     const body = req.body ?? {};
+    const validation = validateRunnerReport(feature, body);
+    if (!validation.ok) {
+      throw new AppError(422, validation.error, validation.code);
+    }
     const repoUrl =
       typeof body.repoUrl === 'string' && body.repoUrl.trim()
         ? body.repoUrl.trim()
         : (feature.submittedRepoUrl ?? project.repoUrl);
-    const commitHash =
-      typeof body.commitHash === 'string' && body.commitHash.trim()
-        ? body.commitHash.trim()
-        : (feature.submittedCommit ?? '');
-    const overallPassed = Boolean(body.overallPassed);
+    // validateRunnerReport guarantees this equals the submitted commit.
+    const commitHash = feature.submittedCommit!.trim();
+    const overallPassed = validation.overallPassed;
     const totalDurationMs =
       Number.isInteger(body.totalDurationMs) && body.totalDurationMs >= 0
         ? body.totalDurationMs
         : 0;
-    const checksJson = Array.isArray(body.checks) ? body.checks : [];
+    const checksJson = {
+      checks: validation.checks,
+      reportHash: typeof body.reportHash === 'string' ? body.reportHash : null,
+      resolvedCommit: typeof body.resolvedCommit === 'string' ? body.resolvedCommit : null,
+      runner: body.runner && typeof body.runner === 'object' ? body.runner : null,
+    };
 
     if (!isValidRepoUrl(repoUrl)) {
       throw new AppError(400, 'Valid repository URL is required.');
