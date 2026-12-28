@@ -7,7 +7,7 @@ name: ProofPay Test Runner
 #
 # Required repository configuration:
 #   secrets.TEST_RUNNER_SECRET  shared secret, same value as backend TEST_RUNNER_SECRET
-#   vars.PROOFPAY_API_URL       public backend URL, e.g. https://api.proofpay.example
+#   secrets.BACKEND_URL         public backend URL, e.g. https://api.proofpay.example
 
 on:
   workflow_dispatch:
@@ -57,7 +57,7 @@ jobs:
       - run: npm ci
       - name: Verify locked tests against agreement hash
         env:
-          PROOFPAY_API_URL: ${{ vars.PROOFPAY_API_URL }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
           TEST_RUNNER_SECRET: ${{ secrets.TEST_RUNNER_SECRET }}
         run: |
           npx tsx scripts/verify-tests.ts \
@@ -148,6 +148,6 @@ jobs:
           name: test-report
       - name: Send result to ProofPay attester
         env:
-          PROOFPAY_API_URL: ${{ vars.PROOFPAY_API_URL }}
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
           TEST_RUNNER_SECRET: ${{ secrets.TEST_RUNNER_SECRET }}
         run: npx tsx scripts/send-result.ts --report report.json

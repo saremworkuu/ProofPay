@@ -8,11 +8,12 @@
     "deploy": "hardhat run scripts/deploy.ts"
   },
   "dependencies": {
-    "@openzeppelin/contracts": "^5.1.0"
+    "@openzeppelin/contracts": "^5.1.0",
+    "react-example": "file:../.."
   },
   "devDependencies": {
-    "hardhat": "^2.22.0",
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.0",
     "typescript": "^5.7.0"
   }
 }

@@ -26,7 +26,7 @@ backend validates the report against the locked checks, derives pass/fail, signs
 ## Setup
 
 1. Push this folder to its own GitHub repository.
-2. In that repository, add secret `TEST_RUNNER_SECRET` (same value as the backend's) and variable `PROOFPAY_API_URL` (the backend's public URL).
+2. In that repository, add secrets `TEST_RUNNER_SECRET` (same value as the backend's) and `BACKEND_URL` (the backend's public URL).
 3. In the backend `.env`, set `GITHUB_RUNNER_REPO=owner/name` and `GITHUB_DISPATCH_TOKEN` (fine-grained token, Actions read and write on that repository only).
 
 If dispatch isn't configured, submission still works. The response includes `testRun.dispatched: false`, and you can start the workflow by hand from the Actions tab.
@@ -36,7 +36,7 @@ If dispatch isn't configured, submission still works. The response includes `tes
 ```bash
 npm install --include=dev
 npm test                 # unit tests
-export PROOFPAY_API_URL=http://localhost:4000 TEST_RUNNER_SECRET=...
+export BACKEND_URL=http://localhost:4000 TEST_RUNNER_SECRET=...
 npx tsx scripts/verify-tests.ts --project <id> --feature <id>
 npx tsx scripts/run-checks.ts --target ../path/to/checkout --sandbox none   # or --sandbox docker
 npx tsx scripts/build-report.ts --resolved-commit <full sha>

@@ -33,6 +33,32 @@ Run tests:
 npm test
 ```
 
+## Deploying to Render (with PostgreSQL)
+
+1. **Create a PostgreSQL database** in Render (New → PostgreSQL) and copy its **Internal Database URL** (or link it to your web service).
+2. **Create a Web Service** connected to this repository:
+   - **Root Directory:** `proofpay/backend`
+   - **Runtime:** Node
+   - **Build Command:** `npm install && npx prisma generate && npm run build`
+   - **Start Command:** `npx prisma migrate deploy && npm start`
+3. **Set Environment Variables** in the Render dashboard:
+
+   | Variable | Description |
+   | --- | --- |
+   | `DATABASE_URL` | Connection string from your Render PostgreSQL add-on |
+   | `JWT_SECRET` | Strong random secret used to sign session JWTs |
+   | `CHAIN_ID` | Target testnet chain ID (e.g. `11155111` for Sepolia) |
+   | `RPC_URL` | JSON-RPC URL for the target testnet |
+   | `ESCROW_CONTRACT_ADDRESS` | Deployed `ProofPayEscrow` contract address |
+   | `ATTESTER_PRIVATE_KEY` | Private key of the EIP-712 `TestResult` attester (keep secret) |
+
+   Also recommended for production (see `.env.example`):
+   - `NODE_ENV=production`
+   - `CORS_ORIGIN` — your deployed Vercel frontend URL (e.g. `https://your-app.vercel.app`)
+   - `TEST_RUNNER_SECRET` — shared secret for `test-runner` report callbacks
+   - `ADMIN_WALLETS` — comma-separated admin wallet addresses
+   - `APP_URL` — frontend URL used in notification emails
+
 ## Security Notes
 
 - Never commit `.env` or paste `ATTESTER_PRIVATE_KEY`, `JWT_SECRET`, or `TEST_RUNNER_SECRET` into source code or frontend variables.

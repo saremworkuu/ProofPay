@@ -7,7 +7,7 @@
  * commit we were dispatched with are the ones the developer actually submitted.
  *
  * Usage:
- *   PROOFPAY_API_URL=... TEST_RUNNER_SECRET=... \
+ *   BACKEND_URL=... TEST_RUNNER_SECRET=... \
  *   tsx scripts/verify-tests.ts --project <id> --feature <id> \
  *       [--repo <url>] [--commit <sha>] [--out locked-spec.json]
  */

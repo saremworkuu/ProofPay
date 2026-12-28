@@ -3,7 +3,17 @@ import { Router } from 'express';
 import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
 import { AppError, asyncHandler } from '../middleware/errors';
-import { requireAuth, signSessionToken } from '../middleware/auth';
+import {
+  requireAuth,
+  signOAuthState,
+  signSessionToken,
+  verifyOAuthState,
+} from '../middleware/auth';
+import {
+  buildGitHubAuthorizeUrl,
+  exchangeGitHubCode,
+  getGitHubOAuthConfig,
+} from '../services/github';
 
 export const authRouter = Router();
 
@@ -174,6 +184,123 @@ authRouter.post(
       token,
       user: toSafeUser(user),
     });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// FR-1.5: GitHub OAuth account linking
+// ---------------------------------------------------------------------------
+
+function resolveGitHubRedirectUri(requested?: unknown): string | undefined {
+  const raw = typeof requested === 'string' ? requested.trim() : '';
+  if (!raw) {
+    const appUrl = process.env.APP_URL?.trim();
+    return appUrl ? `${appUrl.replace(/\/+$/, '')}/profile` : undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new AppError(400, 'Invalid GitHub redirect URI.');
+  }
+  const allowedOrigins = (process.env.CORS_ORIGIN ?? 'http://localhost:3000')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (process.env.APP_URL?.trim()) {
+    allowedOrigins.push(process.env.APP_URL.trim().replace(/\/+$/, ''));
+  }
+  if (!allowedOrigins.includes(parsed.origin)) {
+    throw new AppError(400, 'GitHub redirect URI origin is not allowed.');
+  }
+  return parsed.toString();
+}
+
+authRouter.get(
+  '/github/url',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const cfg = getGitHubOAuthConfig();
+    if (!cfg) {
+      throw new AppError(
+        501,
+        'GitHub OAuth is not configured on the server (set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET).',
+        'GITHUB_OAUTH_NOT_CONFIGURED'
+      );
+    }
+    const redirectUri = resolveGitHubRedirectUri(req.query.redirectUri);
+    const state = signOAuthState(req.auth!.userId, crypto.randomBytes(16).toString('hex'));
+    const url = buildGitHubAuthorizeUrl({
+      clientId: cfg.clientId,
+      state,
+      redirectUri,
+    });
+    res.json({ url });
+  })
+);
+
+authRouter.post(
+  '/github/callback',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const cfg = getGitHubOAuthConfig();
+    if (!cfg) {
+      throw new AppError(
+        501,
+        'GitHub OAuth is not configured on the server.',
+        'GITHUB_OAUTH_NOT_CONFIGURED'
+      );
+    }
+    const body = req.body ?? {};
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const state = typeof body.state === 'string' ? body.state.trim() : '';
+    if (!code || !state) {
+      throw new AppError(400, 'code and state are required.');
+    }
+
+    const verified = verifyOAuthState(state);
+    if (!verified || verified.userId !== req.auth!.userId) {
+      throw new AppError(401, 'Invalid or expired GitHub link state.', 'INVALID_OAUTH_STATE');
+    }
+
+    const redirectUri = resolveGitHubRedirectUri(body.redirectUri);
+    let ghUser: { login: string; htmlUrl: string };
+    try {
+      ghUser = await exchangeGitHubCode({
+        clientId: cfg.clientId,
+        clientSecret: cfg.clientSecret,
+        code,
+        redirectUri,
+      });
+    } catch (err) {
+      throw new AppError(
+        502,
+        err instanceof Error ? err.message : 'Could not link GitHub account.',
+        'GITHUB_OAUTH_FAILED'
+      );
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { githubUrl: ghUser.htmlUrl },
+    });
+
+    res.json({
+      user: toSafeUser(updated),
+      github: { login: ghUser.login, url: ghUser.htmlUrl },
+    });
+  })
+);
+
+authRouter.delete(
+  '/github',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const updated = await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { githubUrl: '' },
+    });
+    res.json({ user: toSafeUser(updated) });
   })
 );
 

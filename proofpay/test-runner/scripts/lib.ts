@@ -120,7 +120,11 @@ export function parseArgs(argv: string[]): Record<string, string> {
 }
 
 export function apiBase(): string {
-  return requireEnv('PROOFPAY_API_URL').replace(/\/+$/, '');
+  const raw = process.env.BACKEND_URL?.trim() || process.env.PROOFPAY_API_URL?.trim();
+  if (!raw) {
+    throw new Error('Missing required environment variable BACKEND_URL.');
+  }
+  return raw.replace(/\/+$/, '');
 }
 
 /** True when the module at metaUrl is the script node was asked to run. */

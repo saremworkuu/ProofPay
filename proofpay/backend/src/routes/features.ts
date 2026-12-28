@@ -3,6 +3,7 @@ import { prisma } from '../services/prisma';
 import { signTestResultAttestation } from '../services/attester';
 import {
   dispatchTestRun,
+  extractRunnerSecret,
   isValidCommitHash,
   isValidRepoUrl,
   verifyRunnerSecret,
@@ -116,7 +117,7 @@ featuresRouter.post(
 featuresRouter.get(
   '/:projectId/features/:featureId/spec',
   asyncHandler(async (req, res) => {
-    if (!verifyRunnerSecret(req.header('x-runner-secret'))) {
+    if (!verifyRunnerSecret(extractRunnerSecret(req.headers))) {
       throw new AppError(401, 'Unauthorized test runner request.', 'INVALID_RUNNER_SECRET');
     }
     const { projectId, featureId } = req.params;
@@ -159,13 +160,14 @@ featuresRouter.get(
 );
 
 /**
- * Called strictly by the CI test runner authenticated with x-runner-secret.
+ * Called strictly by the CI test runner authenticated with TEST_RUNNER_SECRET
+ * (via x-runner-secret, x-dispatch-token, or Authorization: Bearer).
  * Signs an EIP-712 TestResult payload using ATTESTER_PRIVATE_KEY from process.env only.
  */
 featuresRouter.post(
   '/:projectId/features/:featureId/report',
   asyncHandler(async (req, res) => {
-    const providedSecret = req.header('x-runner-secret');
+    const providedSecret = extractRunnerSecret(req.headers);
     if (!verifyRunnerSecret(providedSecret)) {
       throw new AppError(401, 'Unauthorized test runner request.', 'INVALID_RUNNER_SECRET');
     }

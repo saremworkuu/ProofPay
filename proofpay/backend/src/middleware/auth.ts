@@ -59,6 +59,28 @@ export function signSessionToken(payload: AuthContext): string {
   );
 }
 
+export function signOAuthState(userId: string, nonce: string): string {
+  return jwt.sign(
+    { sub: userId, nonce, purpose: 'github_link' },
+    getJwtSecret(),
+    { expiresIn: '10m', algorithm: 'HS256' }
+  );
+}
+
+export function verifyOAuthState(token: string): { userId: string } | null {
+  try {
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ['HS256'],
+    }) as jwt.JwtPayload;
+    if (decoded.purpose !== 'github_link' || typeof decoded.sub !== 'string' || !decoded.sub) {
+      return null;
+    }
+    return { userId: decoded.sub };
+  } catch {
+    return null;
+  }
+}
+
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header) return null;

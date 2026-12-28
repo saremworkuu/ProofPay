@@ -16,7 +16,8 @@
     "dotenv": "^16.4.0",
     "ethers": "^6.13.0",
     "express": "^4.21.0",
-    "jsonwebtoken": "^9.0.2"
+    "jsonwebtoken": "^9.0.2",
+    "react-example": "file:../.."
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

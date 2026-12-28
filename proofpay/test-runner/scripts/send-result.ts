@@ -9,7 +9,7 @@
  * same run can never be recorded twice; a re-run attempt gets a fresh nonce.
  *
  * Usage:
- *   PROOFPAY_API_URL=... TEST_RUNNER_SECRET=... \
+ *   BACKEND_URL=... TEST_RUNNER_SECRET=... \
  *   tsx scripts/send-result.ts [--report report.json]
  */
 import { TestReport, apiBase, hashReport, isMain, parseArgs, readJson, requireEnv } from './lib';
