@@ -1,0 +1,82 @@
+# Render Blueprint for the ProofPay backend and its Postgres database.
+# Render dashboard → New → Blueprint → pick this repo. Values marked
+# `sync: false` are asked for once during setup and never stored in git.
+#
+# Starts in database-only mode: wallet sign-in, projects, test reports and
+# records work; payments are recorded in the database. To turn on the
+# Sepolia escrow later, set RPC_URL, ESCROW_CONTRACT_ADDRESS and
+# RELAYER_PRIVATE_KEY (see proofpay/backend/README.md).
+
+databases:
+  - name: proofpay-db
+    plan: free
+    databaseName: proofpay
+    user: proofpay
+
+services:
+  - type: web
+    name: proofpay-backend
+    runtime: node
+    plan: free
+    rootDir: proofpay/backend
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
+    # Free plan has no pre-deploy step, so migrations run before the server starts.
+    startCommand: npx prisma migrate deploy && npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: proofpay-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: TEST_RUNNER_SECRET
+        generateValue: true
+
+      # The web app that may call this API (comma-separated for more than one)
+      - key: CORS_ORIGIN
+        value: https://proof-pay-ten.vercel.app
+      - key: APP_URL
+        value: https://proof-pay-ten.vercel.app
+
+      # Wallets that become admin on sign-in (comma-separated)
+      - key: ADMIN_WALLETS
+        sync: false
+
+      # Signs test results. Make one with:
+      #   node -e "console.log(require('ethers').Wallet.createRandom().privateKey)"
+      - key: ATTESTER_PRIVATE_KEY
+        sync: false
+
+      # Chain off for now (database-only mode)
+      - key: CHAIN_ID
+        value: "11155111"
+      - key: RPC_URL
+        value: ""
+      - key: ESCROW_CONTRACT_ADDRESS
+        value: "0x0000000000000000000000000000000000000000"
+
+      # Fees in basis points (100 = 1%)
+      - key: PLATFORM_FEE_BPS
+        value: "0"
+      - key: DISPUTE_FEE_BPS
+        value: "200"
+
+      # Render's disk is wiped on each deploy; set REPORT_STORAGE=ipfs and
+      # PINATA_JWT to keep full reports permanently.
+      - key: REPORT_STORAGE
+        value: local
+      - key: REPORT_STORAGE_DIR
+        value: /tmp/proofpay-reports
+
+      - key: EMAIL_PROVIDER
+        value: ""
+      - key: SWEEP_INTERVAL_MS
+        value: "600000"

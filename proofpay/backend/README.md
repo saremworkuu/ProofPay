@@ -40,6 +40,14 @@ npm test
 
 ## Deploying to Render (with PostgreSQL)
 
+### One-click blueprint (recommended)
+
+`render.yaml` at the repo root creates the backend and a Postgres database. In Render: **New → Blueprint**, pick this repo, then fill in `ADMIN_WALLETS` and `ATTESTER_PRIVATE_KEY` when asked. Make an attester key with `node -e "console.log(require('ethers').Wallet.createRandom().privateKey)"`. Migrations run on every start. Then, in Vercel, set `NEXT_PUBLIC_DATA_MODE=backend` and `NEXT_PUBLIC_API_URL` to the Render URL, and redeploy.
+
+It starts without the blockchain. To turn on the Sepolia escrow later, set `RPC_URL`, `ESCROW_CONTRACT_ADDRESS` (and optionally `RELAYER_PRIVATE_KEY`) in Render, plus `NEXT_PUBLIC_ESCROW_CONTRACT_ADDRESS` and `NEXT_PUBLIC_TOKEN_ADDRESS` in Vercel. The attester key must then be the one the contract was deployed with.
+
+### Manual setup (without the blueprint)
+
 1. **Create a PostgreSQL database** in Render (New → PostgreSQL) and copy its **Internal Database URL** (or link it to your web service).
 2. **Create a Web Service** connected to this repository:
    - **Root Directory:** `proofpay/backend`

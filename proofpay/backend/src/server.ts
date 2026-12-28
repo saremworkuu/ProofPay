@@ -29,7 +29,8 @@ app.use(
         callback(null, true);
         return;
       }
-      callback(new Error('Origin not allowed by CORS policy.'));
+      // Other sites get no CORS headers, so the browser blocks them (not a server error).
+      callback(null, false);
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
