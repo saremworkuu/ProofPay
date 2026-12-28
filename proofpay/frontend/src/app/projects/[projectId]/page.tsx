@@ -8,9 +8,12 @@ import { EditableFeatureDraft, FeatureEditor } from '@/components/FeatureEditor'
 import { StatusBadge } from '@/components/StatusBadge';
 import { ChainSetupPanel } from '@/components/ChainSetupPanel';
 import { MutualCancelPanel } from '@/components/MutualCancelPanel';
+import { CopyButton } from '@/components/ui/CopyButton';
+import { CountUp } from '@/components/ui/CountUp';
+import { ProgressBar } from '@/components/ui/ProgressBar';
 import { api, getOpenLockedAmount, getProjectBudget, getProjectReleased } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { formatTokenAmount, shortenTxHash } from '@/lib/contract';
+import { formatBps, formatTokenAmount, shortenTxHash } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
 import { Link } from '@/lib/router';
 import { Project, ProjectState, UserProfile } from '@/lib/types';
@@ -229,6 +232,16 @@ export default function ProjectDetailPage() {
               <span className="tabular-nums">{project.reviewWindowDays}-day review window</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{project.gracePeriodDays}-day grace period</span>
+              {project.platformFeeBps !== undefined && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">Platform fee {formatBps(project.platformFeeBps)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums" title="Paid by a client who opens a dispute; returned unless the reviewer rules against them">
+                    Dispute fee {formatBps(project.disputeFeeBps ?? 0)} of the feature
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -329,24 +342,28 @@ export default function ProjectDetailPage() {
       )}
 
       {/* Summary Metrics Strip */}
-      <dl className="grid grid-cols-2 lg:grid-cols-4 border-y border-slate-200 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 bg-white">
+      <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+      <dl className="stagger grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Total budget</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {formatTokenAmount(budget, project.tokenSymbol)}
+            <CountUp value={budget} format={(n) => formatTokenAmount(Math.round(n * 100) / 100, project.tokenSymbol)} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Locked in escrow</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
             {/* What the contract still holds: the deposit minus features already settled. */}
-            {formatTokenAmount(project.lockedAmount > 0 ? getOpenLockedAmount(project) : 0, project.tokenSymbol)}
+            <CountUp
+              value={project.lockedAmount > 0 ? getOpenLockedAmount(project) : 0}
+              format={(n) => formatTokenAmount(Math.round(n * 100) / 100, project.tokenSymbol)}
+            />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Paid out</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-emerald-700 tabular-nums">
-            {formatTokenAmount(released, project.tokenSymbol)}
+            <CountUp value={released} format={(n) => formatTokenAmount(Math.round(n * 100) / 100, project.tokenSymbol)} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -366,38 +383,58 @@ export default function ProjectDetailPage() {
           </dd>
         </div>
       </dl>
+      <div className="flex items-center gap-3 border-t border-slate-100 px-4 sm:px-5 py-3">
+        <ProgressBar value={released} max={budget} label="Share of the budget paid out" className="flex-1" />
+        <span className="text-xs font-medium text-slate-600 tabular-nums">
+          {budget > 0 ? Math.round((released / budget) * 100) : 0}% paid
+        </span>
+      </div>
+      </div>
 
       {/* Participants & Contract Reference */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-6 border-b border-slate-200 pb-8">
+      <section className="stagger grid grid-cols-1 md:grid-cols-3 gap-4">
         {[
           { role: 'Client', wallet: project.clientWallet, profile: clientProfile },
           { role: 'Developer', wallet: project.developerWallet, profile: devProfile },
           { role: 'Reviewer', wallet: project.reviewerWallet, profile: revProfile },
         ].map((party) => (
-          <div key={party.role} className="space-y-1">
-            <p className="text-xs font-medium text-slate-500">{party.role}</p>
-            <Link
-              href={`/records/${party.wallet}`}
-              className="text-sm font-semibold text-slate-900 hover:text-blue-700 block"
+          <div key={party.role} className="card-lift flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
+            <span
+              aria-hidden="true"
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-semibold text-white ${
+                party.role === 'Client' ? 'bg-blue-700' : party.role === 'Developer' ? 'bg-emerald-600' : 'bg-violet-600'
+              }`}
             >
-              {party.profile?.displayName ?? shortenWallet(party.wallet, 5)}
-            </Link>
-            <p className="font-mono text-xs text-slate-500">
-              {shortenWallet(party.wallet, 6)}
-            </p>
+              {(party.profile?.displayName ?? party.wallet.slice(2)).trim().charAt(0).toUpperCase()}
+            </span>
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-xs font-medium text-slate-500">{party.role}</p>
+              <Link
+                href={`/records/${party.wallet}`}
+                className="text-sm font-semibold text-slate-900 hover:text-blue-700 block truncate"
+              >
+                {party.profile?.displayName ?? shortenWallet(party.wallet, 5)}
+              </Link>
+              <p className="flex items-center gap-0.5 font-mono text-xs text-slate-500">
+                {shortenWallet(party.wallet, 6)}
+                <CopyButton value={party.wallet} label={`Copy ${party.role.toLowerCase()} wallet`} />
+              </p>
+            </div>
           </div>
         ))}
         {project.fundingTxHash && (
-          <div className="md:col-span-3 pt-2 text-xs text-slate-500">
+          <div className="md:col-span-3 flex flex-wrap items-center gap-1 text-xs text-slate-500">
             Escrow contract{' '}
             <span className="font-mono text-slate-700">
               {shortenWallet(project.contractAddress, 6)}
             </span>
+            <CopyButton value={project.contractAddress} label="Copy contract address" />
             <span aria-hidden="true"> · </span>
             Funding tx{' '}
             <span className="font-mono text-slate-700">
               {shortenTxHash(project.fundingTxHash)}
             </span>
+            <CopyButton value={project.fundingTxHash} label="Copy funding transaction" />
           </div>
         )}
       </section>
@@ -508,7 +545,7 @@ export default function ProjectDetailPage() {
             </div>
           </div>
         ) : (
-          <div className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-200 overflow-hidden">
+          <div className="stagger rounded-xl border border-slate-200 bg-white divide-y divide-slate-200 overflow-hidden">
             {project.features.map((feature) => (
               <FeatureCard
                 key={feature.id}

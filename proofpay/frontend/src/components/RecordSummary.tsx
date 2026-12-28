@@ -1,10 +1,11 @@
 'use client';
 
-import { ExternalLink, Link2, ShieldCheck } from 'lucide-react';
+import { BadgeCheck, ExternalLink, Link2, ShieldCheck } from 'lucide-react';
 import { formatTokenAmount, shortenTxHash } from '../lib/contract';
 import { OnChainReputation, ReviewerHistory, WalletRecordSummary } from '../lib/types';
 import { shortenWallet } from '../lib/wallet';
 import { StatusBadge } from './StatusBadge';
+import { CountUp } from './ui/CountUp';
 
 export function RecordSummary({ record }: { record: WalletRecordSummary }) {
   return (
@@ -32,7 +33,22 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
             <span className="font-mono text-xs text-slate-700 break-all">
               {shortenWallet(record.profile.wallet, 6)}
             </span>
-            {record.profile.githubUrl && (
+            {record.profile.githubLogin ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <a
+                  href={`https://github.com/${record.profile.githubLogin}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-blue-700 hover:underline"
+                  title="Verified by signing in with GitHub"
+                >
+                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                  @{record.profile.githubLogin}
+                  <span className="sr-only">(GitHub account, verified)</span>
+                </a>
+              </>
+            ) : record.profile.githubUrl && (
               <>
                 <span aria-hidden="true">·</span>
                 <a
@@ -60,17 +76,17 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
         </div>
       </div>
 
-      <dl className="grid grid-cols-2 sm:grid-cols-4 border-y border-slate-200 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-white">
+      <dl className="stagger grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-slate-200 overflow-hidden divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-white [&>div]:transition-colors [&>div:hover]:bg-slate-50">
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Value settled</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {formatTokenAmount(record.totalValueSettled, record.tokenSymbol)}
+            <CountUp value={record.totalValueSettled} format={(n) => formatTokenAmount(Math.round(n * 100) / 100, record.tokenSymbol)} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Features paid</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {record.featuresPaid}
+            <CountUp value={record.featuresPaid} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -78,7 +94,7 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
             Refunded / reclaimed
           </dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {record.featuresRefunded + record.featuresReclaimed}
+            <CountUp value={record.featuresRefunded + record.featuresReclaimed} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -92,6 +108,8 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
       {record.onChain && <OnChainRecord data={record.onChain} />}
 
       {record.reviewer && <ReviewerDecisions data={record.reviewer} />}
+
+      {record.endedEarly && record.endedEarly.length > 0 && <EndedEarly items={record.endedEarly} />}
 
       <div className="flex items-start gap-2.5 text-xs text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
@@ -225,6 +243,48 @@ const OUTCOME_LABEL: Record<ReviewerHistory['decisions'][number]['outcome'], str
 };
 
 /** SRS FR-7.8: a reviewer's public decision history. Outcomes and timing only. */
+/** Projects both sides ended early by agreement, with the split (FR-6.3). Amounts only. */
+function EndedEarly({ items }: { items: NonNullable<WalletRecordSummary['endedEarly']> }) {
+  return (
+    <section aria-labelledby="ended-early" className="space-y-3">
+      <h2 id="ended-early" className="text-lg font-semibold text-slate-900">
+        Ended early by agreement
+      </h2>
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+            <tr>
+              <th scope="col" className="px-4 py-2.5">Escrow</th>
+              <th scope="col" className="px-4 py-2.5">Role</th>
+              <th scope="col" className="px-4 py-2.5 text-right">To developer</th>
+              <th scope="col" className="px-4 py-2.5 text-right">Back to client</th>
+              <th scope="col" className="px-4 py-2.5">Ended</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {items.map((e) => (
+              <tr key={`${e.reference}-${e.endedAt}`} className="hover:bg-slate-50/80 transition-colors">
+                <td className="px-4 py-2.5 font-mono text-xs text-slate-800">{e.reference}</td>
+                <td className="px-4 py-2.5 capitalize text-slate-700">{e.role}</td>
+                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
+                  {formatTokenAmount(e.developerAmount, e.tokenSymbol)}
+                </td>
+                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
+                  {e.clientAmount === null ? '—' : formatTokenAmount(e.clientAmount, e.tokenSymbol)}
+                </td>
+                <td className="px-4 py-2.5 text-slate-600" suppressHydrationWarning>
+                  {new Date(e.endedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {e.txHash && <span className="ml-2 font-mono text-xs text-slate-500">{shortenTxHash(e.txHash)}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
   const s = data.summary;
   return (
@@ -237,7 +297,7 @@ function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
           Outcomes and timing only. Disputed checks, reasons and evidence stay private.
         </span>
       </div>
-      <dl className="grid grid-cols-2 sm:grid-cols-5 border-y border-slate-200 divide-x divide-slate-200 bg-white">
+      <dl className="stagger grid grid-cols-2 sm:grid-cols-5 rounded-xl border border-slate-200 overflow-hidden divide-x divide-slate-200 bg-white [&>div]:transition-colors [&>div:hover]:bg-slate-50">
         {[
           ['Decisions', s.decided],
           ['Paid developer', s.paidDeveloper],
@@ -274,7 +334,7 @@ function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {data.decisions.map((d, i) => (
-                <tr key={`${d.reference}-${i}`}>
+                <tr key={`${d.reference}-${i}`} className="hover:bg-slate-50/80 transition-colors">
                   <td className="py-3 px-4 font-mono text-xs text-slate-900 whitespace-nowrap">{d.reference}</td>
                   <td className="py-3 px-4 text-slate-700">{OUTCOME_LABEL[d.outcome]}</td>
                   <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">

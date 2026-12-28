@@ -118,22 +118,23 @@ describe.skipIf(!RPC)('backend <-> escrow contract (local chain)', () => {
         onChainProjectId: projectId,
         onChainFeatureIndex: 1n,
         commitHash: 'a1b2c3d',
+        reportHash: ethers.id(`report-${nonce}`),
         passed,
         nonce,
         sigDeadline: deadline,
       });
 
     const fail = await sign(false, 555001n);
-    const r1 = await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: fail.commitBytes32, passed: false, nonce: 555001n, sigDeadline: deadline, signature: fail.signature });
+    const r1 = await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: fail.commitBytes32, reportHash: ethers.id(`report-${555001n}`), passed: false, nonce: 555001n, sigDeadline: deadline, signature: fail.signature });
     expect(r1.txHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect((await readChainFeature(projectId, 1)).state).toBe('SubmittedFailed');
 
     // Same nonce again (e.g. runner retry after a lost response): no second tx.
-    const again = await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: fail.commitBytes32, passed: false, nonce: 555001n, sigDeadline: deadline, signature: fail.signature });
+    const again = await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: fail.commitBytes32, reportHash: ethers.id(`report-${555001n}`), passed: false, nonce: 555001n, sigDeadline: deadline, signature: fail.signature });
     expect(again).toEqual({ txHash: null, alreadyRecorded: true });
 
     const pass = await sign(true, 556001n);
-    await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: pass.commitBytes32, passed: true, nonce: 556001n, sigDeadline: deadline, signature: pass.signature });
+    await relayTestResult({ onChainProjectId: projectId, featureIndex: 1n, commitBytes32: pass.commitBytes32, reportHash: ethers.id(`report-${556001n}`), passed: true, nonce: 556001n, sigDeadline: deadline, signature: pass.signature });
     const f = await readChainFeature(projectId, 1);
     expect(f.state).toBe('Passed');
     expect(f.latestCommitHash).toBe(ethers.id('a1b2c3d'));

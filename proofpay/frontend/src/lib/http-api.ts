@@ -20,6 +20,8 @@ import {
   withdrawMutualCancelOnChain,
   acceptMutualCancelOnChain,
   releaseAfterWindowOnChain,
+  requestDeadlineExtensionOnChain,
+  respondDeadlineExtensionOnChain,
   resolveDisputeOnChain,
   setPausedOnChain,
   setReviewerApprovedOnChain,
@@ -28,6 +30,7 @@ import {
 import { generateMockTxHash } from './contract';
 import {
   AppNotification,
+  ChainSettingsInfo,
   ChangeRequestNote,
   Dispute,
   DisputeStatus,
@@ -148,6 +151,8 @@ export function mapUser(u: Json): UserProfile {
     skills: u.skills ?? [],
     bio: u.bio ?? '',
     githubUrl: u.githubUrl ?? '',
+    githubLogin: u.githubLogin ?? undefined,
+    githubVerifiedAt: iso(u.githubVerifiedAt),
     onboarded: Boolean(u.onboarded),
     reviewerApproved: Boolean(u.reviewerApproved),
     reviewerSpecialty: u.reviewerSpecialty ?? undefined,
@@ -168,6 +173,8 @@ function mapReport(r: Json, checks: TestCheckSpec[]): TestReport {
     overallPassed: Boolean(r.overallPassed),
     totalDurationMs: r.totalDurationMs ?? 0,
     runnerSignature: r.attesterSignature ?? '',
+    reportHash: r.reportHash ?? r.checksJson?.reportHash ?? undefined,
+    reportUri: r.reportUri ?? undefined,
     checks: raw.map((c) => ({
       checkId: checks.find((s) => s.name === c.name)?.id ?? c.name,
       name: c.name,
@@ -206,6 +213,13 @@ export function mapFeature(f: Json, projectId: string): Feature {
     settlementTxHash: f.settlementTxHash ?? undefined,
     settledAt: iso(f.settledAt),
     specHash: f.specHash,
+    extensionRequest: f.extensionRequestedDeadline
+      ? {
+          newDeadline: iso(f.extensionRequestedDeadline)!,
+          reason: f.extensionReason ?? undefined,
+          requestedAt: iso(f.extensionRequestedAt) ?? iso(f.updatedAt)!,
+        }
+      : null,
   };
 }
 
@@ -243,6 +257,8 @@ export function mapProject(p: Json): Project {
       })
     ),
     onChainProjectId: p.onChainProjectId ?? undefined,
+    platformFeeBps: Number(p.platformFeeBps ?? 0),
+    disputeFeeBps: Number(p.disputeFeeBps ?? 0),
     cancelProposal: p.cancelProposal
       ? {
           proposedBy: p.cancelProposal.proposedBy,
@@ -279,6 +295,7 @@ function mapDispute(d: Json): Dispute {
     createdAt: iso(d.createdAt)!,
     resolvedAt: iso(d.resolvedAt),
     reviewerDeadline: iso(d.reviewerDeadline),
+    feeAmount: Number(d.feeAmount ?? 0),
   };
 }
 
@@ -461,29 +478,26 @@ export const httpApi = {
     return mapUser(res.user);
   },
 
-  async getGitHubLinkUrl(redirectUri: string): Promise<string> {
-    const res = await request<{ url: string }>(
-      'GET',
-      `/api/auth/github/url?redirectUri=${encodeURIComponent(redirectUri)}`
-    );
-    return res.url;
+  // ----- GitHub link (FR-1.5) and profile deletion (SRS 6.3) -----
+
+  /** Returns the github.com URL to send the browser to. */
+  async startGithubLink(): Promise<string> {
+    const res = await request<{ authorizeUrl: string }>('POST', '/api/users/me/github/start', {});
+    return res.authorizeUrl;
   },
 
-  async completeGitHubLink(
-    code: string,
-    state: string,
-    redirectUri?: string
-  ): Promise<UserProfile> {
-    const res = await request<{ user: Json }>('POST', '/api/auth/github/callback', {
-      code,
-      state,
-      ...(redirectUri ? { redirectUri } : {}),
-    });
+  async completeGithubLink(code: string, state: string): Promise<UserProfile> {
+    const res = await request<{ user: Json }>('POST', '/api/users/me/github/callback', { code, state });
     return mapUser(res.user);
   },
 
-  async unlinkGitHub(_wallet: string): Promise<UserProfile> {
-    const res = await request<{ user: Json }>('DELETE', '/api/auth/github');
+  async unlinkGithub(_wallet: string): Promise<UserProfile> {
+    const res = await request<{ user: Json }>('DELETE', '/api/users/me/github');
+    return mapUser(res.user);
+  },
+
+  async deleteProfileData(_wallet: string): Promise<UserProfile> {
+    const res = await request<{ user: Json }>('DELETE', '/api/users/me/profile');
     return mapUser(res.user);
   },
 
@@ -743,8 +757,15 @@ export const httpApi = {
     const feature = findFeature(project, featureId);
     const check = feature.checks.find((c) => c.id === input.checkId);
     if (!check) throw new Error('Please choose one named automated check to dispute.');
+    const isClient = project.clientWallet.toLowerCase() === actorWallet.toLowerCase();
     const txHash = CHAIN_ENABLED
-      ? await openDisputeOnChain(actorWallet, requireChainId(project), feature.order - 1, check.name)
+      ? await openDisputeOnChain(
+          actorWallet,
+          requireChainId(project),
+          feature.order - 1,
+          check.name,
+          isClient ? { featurePrice: feature.price } : undefined
+        )
       : undefined;
     const data = await request<{ dispute: Json }>('POST', '/api/disputes', {
       projectId,
@@ -761,6 +782,61 @@ export const httpApi = {
       openedBy: { wallet: actorWallet },
       reviewer: { wallet: project.reviewerWallet },
     });
+  },
+
+  // ----- deadline extension (FR-6.4) -----
+
+  async requestDeadlineExtension(
+    actorWallet: string,
+    projectId: string,
+    featureId: string,
+    newDeadline: string,
+    reason: string
+  ): Promise<Feature> {
+    const project = await loadProject(projectId);
+    const feature = findFeature(project, featureId);
+    const seconds = Math.floor(new Date(newDeadline).getTime() / 1000);
+    const txHash = CHAIN_ENABLED
+      ? await requestDeadlineExtensionOnChain(actorWallet, requireChainId(project), feature.order - 1, seconds)
+      : undefined;
+    const data = await request<{ feature: Json }>(
+      'POST',
+      `/api/projects/${encodeURIComponent(projectId)}/features/${encodeURIComponent(featureId)}/extension`,
+      { newDeadline: new Date(seconds * 1000).toISOString(), reason, ...(txHash ? { txHash } : {}) }
+    );
+    return mapFeature(data.feature, projectId);
+  },
+
+  async respondDeadlineExtension(
+    actorWallet: string,
+    projectId: string,
+    featureId: string,
+    accept: boolean
+  ): Promise<Feature> {
+    const project = await loadProject(projectId);
+    const feature = findFeature(project, featureId);
+    if (!feature.extensionRequest) throw new Error('There is no open request for more time.');
+    const seconds = Math.floor(new Date(feature.extensionRequest.newDeadline).getTime() / 1000);
+    const txHash = CHAIN_ENABLED
+      ? await respondDeadlineExtensionOnChain(actorWallet, requireChainId(project), feature.order - 1, seconds, accept)
+      : undefined;
+    const data = await request<{ feature: Json }>(
+      'POST',
+      `/api/projects/${encodeURIComponent(projectId)}/features/${encodeURIComponent(featureId)}/extension/respond`,
+      { accept, ...(txHash ? { txHash } : {}) }
+    );
+    return mapFeature(data.feature, projectId);
+  },
+
+  // ----- fees, attester and stored reports (NFR-9, SRS 3, SRS 9) -----
+
+  async getChainSettings(): Promise<ChainSettingsInfo> {
+    const data = await request<{ settings: ChainSettingsInfo }>('GET', '/api/settings/chain');
+    return data.settings;
+  },
+
+  async getStoredReport(reportHash: string): Promise<{ reportUri: string | null; report: Record<string, unknown> }> {
+    return request('GET', `/api/reports/${encodeURIComponent(reportHash)}`);
   },
 
   async getDisputes(): Promise<Dispute[]> {
@@ -828,6 +904,7 @@ export const httpApi = {
       displayName: data.profile?.displayName ?? `${data.wallet.slice(0, 6)}…${data.wallet.slice(-4)}`,
       role: data.profile?.role ?? 'developer',
       skills: data.profile?.skills ?? [],
+      githubLogin: data.profile?.githubLogin ?? undefined,
       reviewerApproved: data.profile?.reviewerApproved,
       createdAt: data.profile?.memberSince,
       onboarded: data.found,
@@ -835,6 +912,15 @@ export const httpApi = {
     return {
       profile,
       onChain: data.onChain ?? null,
+      endedEarly: (data.endedEarly ?? []).map((e: Json) => ({
+        reference: e.reference,
+        role: e.role,
+        developerAmount: Number(e.developerAmount),
+        clientAmount: e.clientAmount === null ? null : Number(e.clientAmount),
+        tokenSymbol: e.tokenSymbol ?? 'tUSDC',
+        endedAt: iso(e.endedAt)!,
+        txHash: e.txHash ?? undefined,
+      })),
       reviewer: data.reviewer
         ? {
             summary: data.reviewer.summary,

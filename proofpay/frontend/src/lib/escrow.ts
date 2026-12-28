@@ -188,16 +188,59 @@ export async function acceptMutualCancelOnChain(wallet: string, onChainProjectId
   return send('Accepting the split', () => escrow.acceptMutualCancel(BigInt(onChainProjectId), units));
 }
 
-/** checkIdHash matches the backend: keccak256 of the locked check name. */
+/**
+ * checkIdHash matches the backend: keccak256 of the locked check name.
+ * A client first approves the dispute fee the project was agreed with (FR-7.9).
+ */
 export async function openDisputeOnChain(
   wallet: string,
   onChainProjectId: string,
   featureIndex: number,
-  checkName: string
+  checkName: string,
+  clientFee?: { featurePrice: number }
 ) {
   const escrow = await escrowFor(wallet);
+  if (clientFee) {
+    const bps = BigInt(await escrow.projectDisputeFeeBps(BigInt(onChainProjectId)));
+    const fee = ((await toTokenUnits(clientFee.featurePrice)) * bps) / 10_000n;
+    if (fee > 0n) {
+      const token = new Contract(TOKEN_ADDRESS, ERC20_ABI, await signerFor(wallet));
+      if ((await token.balanceOf(wallet)) < fee) {
+        throw new Error('Your wallet does not hold enough test tokens for the dispute fee.');
+      }
+      if ((await token.allowance(wallet, ESCROW_ADDRESS)) < fee) {
+        await send('Approving the dispute fee', () => token.approve(ESCROW_ADDRESS, fee));
+      }
+    }
+  }
   return send('Opening the dispute', () =>
     escrow.openDispute(BigInt(onChainProjectId), BigInt(featureIndex), keccakId(checkName))
+  );
+}
+
+/** FR-6.4: deadlines are whole seconds on-chain. */
+export async function requestDeadlineExtensionOnChain(
+  wallet: string,
+  onChainProjectId: string,
+  featureIndex: number,
+  newDeadlineSeconds: number
+) {
+  const escrow = await escrowFor(wallet);
+  return send('Asking for more time', () =>
+    escrow.requestDeadlineExtension(BigInt(onChainProjectId), BigInt(featureIndex), BigInt(newDeadlineSeconds))
+  );
+}
+
+export async function respondDeadlineExtensionOnChain(
+  wallet: string,
+  onChainProjectId: string,
+  featureIndex: number,
+  newDeadlineSeconds: number,
+  accept: boolean
+) {
+  const escrow = await escrowFor(wallet);
+  return send(accept ? 'Accepting the new deadline' : 'Refusing the new deadline', () =>
+    escrow.respondDeadlineExtension(BigInt(onChainProjectId), BigInt(featureIndex), BigInt(newDeadlineSeconds), accept)
   );
 }
 

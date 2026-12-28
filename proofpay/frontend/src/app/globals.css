@@ -73,3 +73,111 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ───────────── Motion & interaction layer ───────────── */
+
+@keyframes pp-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes pp-pop {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes pp-shimmer {
+  from { background-position: -200% 0; }
+  to   { background-position: 200% 0; }
+}
+@keyframes pp-ping {
+  0%   { transform: scale(1); opacity: 0.6; }
+  80%, 100% { transform: scale(2.4); opacity: 0; }
+}
+@keyframes pp-grow {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+@keyframes pp-float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-6px); }
+}
+
+.animate-enter { animation: pp-enter 0.45s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.animate-pop   { animation: pp-pop 0.25s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.animate-float { animation: pp-float 6s ease-in-out infinite; }
+
+/* Children fade up one after another */
+.stagger > * { animation: pp-enter 0.5s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.stagger > *:nth-child(1) { animation-delay: 0.02s; }
+.stagger > *:nth-child(2) { animation-delay: 0.07s; }
+.stagger > *:nth-child(3) { animation-delay: 0.12s; }
+.stagger > *:nth-child(4) { animation-delay: 0.17s; }
+.stagger > *:nth-child(5) { animation-delay: 0.22s; }
+.stagger > *:nth-child(6) { animation-delay: 0.27s; }
+.stagger > *:nth-child(n + 7) { animation-delay: 0.32s; }
+
+/* Cards that lift on hover */
+.card-lift {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.card-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -12px rgb(15 23 42 / 0.18), 0 2px 6px -2px rgb(15 23 42 / 0.06);
+  border-color: #cbd5e1;
+}
+
+/* Progress bars grow in from the left */
+.bar-grow { transform-origin: left; animation: pp-grow 0.8s cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Live-state dot */
+.live-dot { position: relative; display: inline-flex; width: 0.45rem; height: 0.45rem; border-radius: 9999px; background: currentColor; }
+.live-dot::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: currentColor; animation: pp-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+
+/* Skeleton shimmer */
+.skeleton {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: pp-shimmer 1.4s linear infinite;
+  border-radius: 0.375rem;
+}
+
+/* Hero background grid */
+.bg-grid {
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse at top, black 30%, transparent 75%);
+}
+
+@layer base {
+  /* Every control reacts smoothly */
+  button, a, input, select, textarea, summary {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: 160ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  button:not(:disabled):active { transform: scale(0.97); }
+  button:disabled { cursor: not-allowed; }
+
+  /* Fields get a soft focus ring instead of a hard outline */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    border-color: #1d4ed8;
+    box-shadow: 0 0 0 3px rgb(29 78 216 / 0.15);
+  }
+  input:not([type='checkbox']):not([type='radio']):hover:not(:focus):not(:disabled),
+  select:hover:not(:focus):not(:disabled),
+  textarea:hover:not(:focus):not(:disabled) {
+    border-color: #94a3b8;
+  }
+
+  summary { cursor: pointer; }
+
+  /* Slim scrollbars */
+  * { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+}
+
+/* Notices slide in when they appear */
+[role='alert'], [role='status'] { animation: pp-enter 0.35s cubic-bezier(0.22, 1, 0.36, 1) both; }

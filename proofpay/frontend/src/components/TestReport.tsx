@@ -1,8 +1,10 @@
 'use client';
 
-import { Check, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { Check, ChevronDown, X } from 'lucide-react';
 import { useState } from 'react';
 import { TestReport as TestReportType } from '../lib/types';
+import { CopyButton } from './ui/CopyButton';
+import { ProgressBar } from './ui/ProgressBar';
 
 export function TestReport({ report }: { report: TestReportType }) {
   const [openChecks, setOpenChecks] = useState<Record<string, boolean>>(() => {
@@ -19,7 +21,7 @@ export function TestReport({ report }: { report: TestReportType }) {
   const passedCount = report.checks.filter((c) => c.passed).length;
 
   return (
-    <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+    <section className="animate-enter rounded-xl border border-slate-200 bg-white overflow-hidden shadow-sm">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-4 border-b border-slate-200 bg-slate-50/70">
         <div>
           <h3 className="text-base font-semibold text-slate-900">
@@ -27,6 +29,7 @@ export function TestReport({ report }: { report: TestReportType }) {
           </h3>
           <p className="mt-0.5 text-xs text-slate-600">
             Commit <span className="font-mono text-slate-800">{report.commitHash}</span>
+            <CopyButton value={report.commitHash} label="Copy commit" />
             <span aria-hidden="true"> · </span>
             {passedCount} of {report.checks.length} checks passed
             <span aria-hidden="true"> · </span>
@@ -36,8 +39,8 @@ export function TestReport({ report }: { report: TestReportType }) {
           </p>
         </div>
         <span
-          className={`inline-flex items-center gap-1.5 text-sm font-medium ${
-            report.overallPassed ? 'text-emerald-700' : 'text-amber-700'
+          className={`animate-pop inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold ring-1 ring-inset ${
+            report.overallPassed ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : 'bg-amber-50 text-amber-700 ring-amber-200'
           }`}
         >
           {report.overallPassed ? (
@@ -49,7 +52,16 @@ export function TestReport({ report }: { report: TestReportType }) {
         </span>
       </div>
 
-      <div className="divide-y divide-slate-200">
+      <div className="px-5 pt-3">
+        <ProgressBar
+          value={passedCount}
+          max={report.checks.length}
+          segments={report.checks.map((c) => (c.passed ? 'done' : 'fail'))}
+          label={`${passedCount} of ${report.checks.length} checks passed`}
+        />
+      </div>
+
+      <div className="stagger divide-y divide-slate-200">
         {report.checks.map((check) => {
           const isOpen = Boolean(openChecks[check.checkId]);
           return (
@@ -85,21 +97,27 @@ export function TestReport({ report }: { report: TestReportType }) {
                   <span className="font-mono text-xs text-slate-500 tabular-nums">
                     {(check.durationMs / 1000).toFixed(2)}s
                   </span>
-                  {isOpen ? (
-                    <ChevronUp className="w-4 h-4 text-slate-400" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-slate-400" aria-hidden="true" />
-                  )}
+                  <ChevronDown
+                    className={`w-4 h-4 text-slate-400 transition-transform duration-300 ${isOpen ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
                 </div>
               </button>
 
-              {isOpen && (
-                <div className="px-5 pb-4">
-                  <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100">
-                    {check.logOutput}
-                  </pre>
+              {/* Log slides open and closed */}
+              <div
+                className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
+                  isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                }`}
+              >
+                <div className="overflow-hidden" aria-hidden={!isOpen}>
+                  <div className="px-5 pb-4">
+                    <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100">
+                      {check.logOutput}
+                    </pre>
+                  </div>
                 </div>
-              )}
+              </div>
             </div>
           );
         })}
@@ -110,6 +128,25 @@ export function TestReport({ report }: { report: TestReportType }) {
           Ran {new Date(report.executedAt).toLocaleString('en-US')}
         </span>
         <span className="font-mono break-all">Runner signature: {report.runnerSignature}</span>
+        {report.reportHash && (
+          <span className="w-full font-mono break-all">
+            Report hash (recorded on-chain): {report.reportHash}
+            <CopyButton value={report.reportHash} label="Copy report hash" />
+            {report.reportUri?.startsWith('ipfs://') && (
+              <>
+                {' · '}
+                <a
+                  href={`https://ipfs.io/ipfs/${report.reportUri.slice('ipfs://'.length)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-blue-700 hover:underline"
+                >
+                  Full report on IPFS
+                </a>
+              </>
+            )}
+          </span>
+        )}
       </div>
     </section>
   );

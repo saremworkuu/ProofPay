@@ -3,7 +3,8 @@ import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
 import { isValidRepoUrl } from '../services/github';
 import { AppError, asyncHandler } from '../middleware/errors';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, signPurposeToken, verifyPurposeToken } from '../middleware/auth';
+import { exchangeGithubCode, githubAuthorizeUrl, isGithubOAuthConfigured } from '../services/github-oauth';
 import { requireRole } from '../middleware/roles';
 
 export const usersRouter = Router();
@@ -18,6 +19,8 @@ function serializeProfile(user: {
   skills: string[];
   bio: string;
   githubUrl: string;
+  githubLogin?: string | null;
+  githubVerifiedAt?: Date | null;
   reviewerApproved: boolean;
   reviewerSpecialty: string | null;
   notifyEmail: string | null;
@@ -39,6 +42,8 @@ function serializeProfile(user: {
     skills: user.skills,
     bio: user.bio,
     githubUrl: user.githubUrl,
+    githubLogin: user.githubLogin ?? null,
+    githubVerifiedAt: user.githubVerifiedAt ?? null,
     reviewerApproved: user.reviewerApproved,
     reviewerSpecialty: user.reviewerSpecialty,
     notifications: {
@@ -90,7 +95,8 @@ usersRouter.put(
         .slice(0, 20);
     }
 
-    if (typeof body.githubUrl === 'string') {
+    // Once GitHub is linked by signing in (FR-1.5), the link comes from GitHub, not from this form.
+    if (typeof body.githubUrl === 'string' && !existing.githubLogin) {
       const trimmed = body.githubUrl.trim();
       if (trimmed && !isValidRepoUrl(trimmed)) {
         throw new AppError(400, 'GitHub link must be a valid https:// URL.');
@@ -321,6 +327,106 @@ usersRouter.get(
   asyncHandler(async (_req, res) => {
     const users = await prisma.user.findMany({ orderBy: { createdAt: 'asc' } });
     res.json({ users: users.map(serializeProfile) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// GitHub account link (SRS FR-1.5)
+// ---------------------------------------------------------------------------
+
+usersRouter.post(
+  '/me/github/start',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    if (!isGithubOAuthConfigured()) {
+      throw new AppError(503, 'GitHub sign-in is not set up on this server.', 'GITHUB_NOT_CONFIGURED');
+    }
+    res.json({ authorizeUrl: githubAuthorizeUrl(signPurposeToken(req.auth!.userId, 'github-link')) });
+  })
+);
+
+usersRouter.post(
+  '/me/github/callback',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    if (!isGithubOAuthConfigured()) {
+      throw new AppError(503, 'GitHub sign-in is not set up on this server.', 'GITHUB_NOT_CONFIGURED');
+    }
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const state = typeof req.body?.state === 'string' ? req.body.state.trim() : '';
+    if (!code || code.length > 200) throw new AppError(400, 'Missing GitHub sign-in code.');
+    // The state proves this sign-in was started by this same ProofPay user (CSRF protection).
+    if (verifyPurposeToken(state, 'github-link') !== req.auth!.userId) {
+      throw new AppError(400, 'This GitHub sign-in was not started from your account, or it expired. Try again.', 'GITHUB_STATE_INVALID');
+    }
+    let identity;
+    try {
+      identity = await exchangeGithubCode(code);
+    } catch (err) {
+      throw new AppError(502, err instanceof Error ? err.message : 'GitHub sign-in failed.', 'GITHUB_EXCHANGE_FAILED');
+    }
+    const other = await prisma.user.findUnique({ where: { githubId: identity.id } });
+    if (other && other.id !== req.auth!.userId) {
+      throw new AppError(409, 'This GitHub account is already linked to another ProofPay wallet.', 'GITHUB_ALREADY_LINKED');
+    }
+    const updated = await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { githubId: identity.id, githubLogin: identity.login, githubUrl: identity.htmlUrl, githubVerifiedAt: new Date() },
+    });
+    res.json({ user: serializeProfile(updated) });
+  })
+);
+
+usersRouter.delete(
+  '/me/github',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const updated = await prisma.user.update({
+      where: { id: req.auth!.userId },
+      data: { githubId: null, githubLogin: null, githubVerifiedAt: null, githubUrl: '' },
+    });
+    res.json({ user: serializeProfile(updated) });
+  })
+);
+
+/**
+ * SRS 6.3: delete the off-chain profile on request. Clears name, bio, skills,
+ * GitHub link, email and notification settings, and the notification inbox.
+ * Kept: the wallet and its role (needed to sign in and for open escrows), the
+ * project agreements the other parties also hold, and the on-chain record,
+ * which cannot be deleted from a blockchain.
+ */
+usersRouter.delete(
+  '/me/profile',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = await prisma.user.findUnique({ where: { id: req.auth!.userId } });
+    if (!user) throw new AppError(404, 'User not found.', 'NOT_FOUND');
+    const short = `${ethers.getAddress(user.wallet).slice(0, 6)}...${user.wallet.slice(-4)}`;
+    const [updated, removed] = await prisma.$transaction([
+      prisma.user.update({
+        where: { id: user.id },
+        data: {
+          displayName: short,
+          bio: '',
+          skills: [],
+          githubUrl: '',
+          githubId: null,
+          githubLogin: null,
+          githubVerifiedAt: null,
+          reviewerSpecialty: null,
+          notifyEmail: null,
+          emailEnabled: false,
+          onSubmission: true,
+          onTestResult: true,
+          onReviewWindowEnding: true,
+          onDisputeOpened: true,
+          onPaymentReleased: true,
+        },
+      }),
+      prisma.notification.deleteMany({ where: { userId: user.id } }),
+    ]);
+    res.json({ user: serializeProfile(updated), notificationsDeleted: removed.count });
   })
 );
 

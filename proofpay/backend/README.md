@@ -14,7 +14,12 @@ Database schema, Express REST API, wallet sign-in flow, role guards, and EIP-712
 - `src/routes/records.ts` — Privacy-safe public track records (aggregated counts and anonymized settlement references only), including a reviewer's decision history: outcomes, missed deadlines and time to decide, without check names, reasons or notes (SRS FR-7.8)
 - `src/routes/notifications.ts`, `src/services/notifications.ts`, `src/services/email.ts` — In-app notifications for every SRS FR-9.1 event (`GET /api/notifications`, `POST /api/notifications/read`), also emailed when the user turned email on and did not switch that kind off on their profile (FR-9.2). Set `EMAIL_PROVIDER` (`console` or `resend`); unset sends no email
 - `src/services/sweeper.ts` — Runs every `SWEEP_INTERVAL_MS` (default 10 minutes, `0` turns it off): warns both sides 24 hours before a review window ends, and applies the reviewer timeout fallback to disputes older than 7 days
-- `src/services/attester.ts` — EIP-712 `TestResult` signer reading `ATTESTER_PRIVATE_KEY` strictly from `process.env`
+- `src/services/attester.ts` — EIP-712 `TestResult` signer reading `ATTESTER_PRIVATE_KEY` strictly from `process.env`. The signature covers the report hash, so the contract records which report the result came from (SRS 5.6 rule 4)
+- `src/services/storage.ts`, `src/routes/reports.ts` — Full test reports stored under their keccak256 hash, on disk or pinned to IPFS (`REPORT_STORAGE`). `GET /api/reports/:reportHash` returns one to the project's client, developer, reviewer or an admin. A report whose hash does not match its contents is refused (SRS 3)
+- `src/services/fees.ts`, `src/routes/settings.ts` — Platform fee and dispute fee terms (`PLATFORM_FEE_BPS`, `DISPUTE_FEE_BPS`), copied onto each new project. `GET /api/settings/chain` shows the contract's fees, caps and attester, including a pending attester change (SRS 5.6 rule 6, FR-7.9, Sec 9)
+- Deadline extensions (FR-6.4): `POST /api/projects/:id/features/:featureId/extension` (developer asks for a later date) and `.../extension/respond` with `{accept}` (client). With the chain on, both are checked against the contract
+- GitHub link (FR-1.5): `POST /api/users/me/github/start`, `POST /api/users/me/github/callback`, `DELETE /api/users/me/github`. Uses GitHub OAuth with no scopes; the token is not stored
+- Delete profile data (SRS 6.3): `DELETE /api/users/me/profile` clears name, bio, skills, GitHub, email and notifications. On-chain history and settled project records stay, because the contract cannot forget them
 
 ## Setup & Local Run
 

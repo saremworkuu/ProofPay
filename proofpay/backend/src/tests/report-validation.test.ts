@@ -53,3 +53,16 @@ describe('validateRunnerReport', () => {
     expect(validateRunnerReport({ ...feature, submittedCommit: null }, body())).toMatchObject({ code: 'NO_SUBMISSION' });
   });
 });
+
+describe('report hashing (SRS 5.6 rule 4)', () => {
+  it('matches the runner: canonical JSON, keys sorted, reportHash itself left out', async () => {
+    const { hashReport, canonicalJson } = await import('../services/storage');
+    const { ethers } = await import('ethers');
+    const a = { projectId: 'p', featureId: 'f', checks: [{ name: 'x', passed: true, log: 'ok' }], overallPassed: true };
+    const b = { overallPassed: true, checks: [{ log: 'ok', passed: true, name: 'x' }], featureId: 'f', projectId: 'p' };
+    expect(hashReport(a)).toBe(hashReport(b));
+    expect(hashReport({ ...a, reportHash: '0xabc' })).toBe(hashReport(a));
+    expect(hashReport(a)).toBe(ethers.id(canonicalJson(a)));
+    expect(hashReport({ ...a, overallPassed: false })).not.toBe(hashReport(a));
+  });
+});

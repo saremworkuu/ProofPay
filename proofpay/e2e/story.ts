@@ -14,6 +14,7 @@
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -48,6 +49,10 @@ const ESCROW_ABI = [
   'function resolveDispute(uint256 projectId, uint256 featureId, bool payDeveloper)',
   'function proposeMutualCancel(uint256 projectId, uint256 developerAmount)',
   'function disputeOpenedAt(uint256 projectId, uint256 featureId) view returns (uint256)',
+  'function reportHashes(uint256 projectId, uint256 featureId) view returns (bytes32)',
+  'function disputeFeeHeld(uint256 projectId, uint256 featureId) view returns (uint256)',
+  'function requestDeadlineExtension(uint256 projectId, uint256 featureId, uint256 newDeadline)',
+  'function respondDeadlineExtension(uint256 projectId, uint256 featureId, uint256 newDeadline, bool accept)',
   'function acceptMutualCancel(uint256 projectId, uint256 developerAmount)',
   'function getProject(uint256 projectId) view returns (tuple(address client, address developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount, uint256 settledCount, bool clientAccepted, bool developerAccepted, uint8 state))',
   'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
@@ -80,6 +85,19 @@ const addr = Object.fromEntries(
 const escrowAs = (who: keyof typeof KEYS) => new ethers.Contract(ESCROW, ESCROW_ABI, wallets[who]);
 const tokenAs = (who: keyof typeof KEYS) => new ethers.Contract(TOKEN, TOKEN_ABI, wallets[who]);
 const units = (n: number) => ethers.parseUnits(String(n), 6);
+const escrowRead = () => new ethers.Contract(ESCROW, ESCROW_ABI, provider);
+
+/** Same canonical JSON the runner and backend hash reports with (sorted keys, no undefined). */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
 
 async function tx(p: Promise<ethers.ContractTransactionResponse>): Promise<string> {
   const t = await p;
@@ -328,11 +346,19 @@ async function main() {
   await api('developer', 'POST', `/api/projects/${pid}/features/${products}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
   runRunner(pid, products, repo.dir, repo.fixedCommit);
   const checkName = 'Search returns matching items';
+  // FR-7.9: the client stakes the agreed 2% dispute fee (2 of the feature's 100).
+  await tx(tokenAs('client').mint(addr.client, units(2)));
+  await tx(tokenAs('client').approve(ESCROW, units(2)));
+  const clientBeforeDispute: bigint = await tokenAs('client').balanceOf(addr.client);
   const disputeTx = await tx(escrowAs('client').openDispute(BigInt(onChainId), 1n, ethers.id(checkName)));
   const { dispute } = await api('client', 'POST', '/api/disputes', {
     projectId: pid, featureId: products, checkName, reason: 'Search should also match product descriptions.', txHash: disputeTx,
   });
   ok((await chainFeatureState(onChainId, 1)) === 'Disputed', 'AT-6: only this feature is frozen');
+  ok(Number(dispute.feeAmount) === 2 &&
+    clientBeforeDispute - (await tokenAs('client').balanceOf(addr.client)) === units(2) &&
+    (await escrowRead().disputeFeeHeld(BigInt(onChainId), 1n)) === units(2),
+    'FR-7.9: the client staked the agreed dispute fee of 2 (2% of the feature), held by the contract');
 
   say('Reviewer rules: the named check was met as agreed, so pay the developer');
   const { disputes } = await api('reviewer', 'GET', '/api/disputes');
@@ -341,7 +367,8 @@ async function main() {
   await api('reviewer', 'POST', `/api/disputes/${dispute.id}/resolve`, {
     decision: 'pay_developer', resolutionNote: 'The agreed check only covers names; descriptions would be a new feature.', txHash: resolveTx,
   });
-  ok((await tokenAs('client').balanceOf(addr.developer)) - devStart === units(300), 'developer has all 300');
+  ok((await tokenAs('client').balanceOf(addr.developer)) - devStart === units(302),
+    'developer has all 300, plus the 2 dispute fee because the reviewer rejected the dispute');
 
   say('Everything settled; public records reflect it');
   const { project: done } = await api('client', 'GET', `/api/projects/${pid}`);
@@ -474,8 +501,8 @@ async function main() {
     .find((l: ethers.LogDescription | null) => l?.name === 'ProjectCreated')!.args.projectId.toString();
   await api('client', 'POST', `/api/projects/${p3.id}/link-chain`, { onChainProjectId: p3ChainId, txHash: p3Create.hash });
   await tx(escrowAs('developer').acceptProject(BigInt(p3ChainId)));
-  await tx(tokenAs('client').mint(addr.client, units(60)));
-  await tx(tokenAs('client').approve(ESCROW, units(60)));
+  await tx(tokenAs('client').mint(addr.client, units(61.2)));
+  await tx(tokenAs('client').approve(ESCROW, units(61.2))); // budget + 2% dispute fee
   const p3Fund = await tx(escrowAs('client').fundProject(BigInt(p3ChainId)));
   await api('client', 'POST', `/api/projects/${p3.id}/fund`, { fundingTxHash: p3Fund, lockedAmount: '60', onChainProjectId: p3ChainId });
   await api('developer', 'POST', `/api/projects/${p3.id}/features/${p3f.id}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
@@ -496,11 +523,14 @@ async function main() {
   await provider.send('evm_increaseTime', [7 * 86_400 + 60]);
   await provider.send('evm_mine', []);
   const devBeforeFallback: bigint = await tokenAs('client').balanceOf(addr.developer);
+  const clientBeforeFallback: bigint = await tokenAs('client').balanceOf(addr.client);
   const { dispute: d3Closed } = await api('developer', 'POST', `/api/disputes/${d3.id}/timeout`, {});
   ok(d3Closed.status === 'TimedOutPayDeveloper', 'developer applied the fallback; the backend relayed applyReviewerTimeout');
   ok((await chainFeatureState(p3ChainId, 0)) === 'Paid' &&
     (await tokenAs('client').balanceOf(addr.developer)) - devBeforeFallback === units(60),
     'all checks had passed, so the contract paid the developer exactly 60');
+  ok((await tokenAs('client').balanceOf(addr.client)) - clientBeforeFallback === units(1.2),
+    'nobody ruled against the client, so their 1.2 dispute fee came back');
   const decision = (await inbox('client')).notifications.find((n) => n.projectId === p3.id && n.kind === 'Decision');
   ok(Boolean(decision), `client was told: "${decision?.title}"`);
 
@@ -513,6 +543,145 @@ async function main() {
   ok(!publicText.includes('Search returns') && !publicText.includes('descriptions would be') && !publicText.includes('Login should'),
     'no check names, reasons or ruling notes are public');
   await provider.send('evm_revert', [snapshot]);
+
+  say('Fees and the attester key are public and fixed per agreement (NFR-9, SRS 5.6, SRS 9)');
+  const { settings } = await api(null, 'GET', '/api/settings/chain');
+  ok(settings.chainEnabled && settings.platformFeeBps === 0 && settings.disputeFeeBps === 200 && settings.maxPlatformFeeBps === 500,
+    'read from the contract: platform fee 0% (cap 5%), dispute fee 2% (cap 10%)');
+  ok(settings.attester.toLowerCase() === addr.admin.toLowerCase() && settings.pendingAttester === null && settings.attesterChangeDelaySeconds === 2 * 86_400,
+    'attester is the deployer key; no change announced; a change needs a 2-day public delay');
+  ok(done.platformFeeBps === 0 && done.disputeFeeBps === 200, 'the project shows the fees both sides agreed to');
+
+  say('Every signed result points to a stored report anyone on the project can check (SRS 3, SRS 5.6 rule 4)');
+  const loginReport = done.features[0].reports[0] as { reportHash: string; reportUri: string };
+  const onChainReportHash: string = await escrowRead().reportHashes(BigInt(onChainId), 0n);
+  ok(loginReport.reportHash === onChainReportHash && loginReport.reportUri === `local:${onChainReportHash}`,
+    `the contract recorded the same report hash the backend stored (${onChainReportHash.slice(0, 18)}…)`);
+  const stored = await api('reviewer', 'GET', `/api/reports/${onChainReportHash}`);
+  const { reportHash: _h, ...storedBody } = stored.report;
+  const recomputed = ethers.id(canonicalJson(storedBody));
+  ok(recomputed === onChainReportHash, `the stored report hashes to exactly the on-chain value, so it cannot have been changed (${recomputed.slice(0, 18)}…)`);
+  ok(stored.report.checks.length === done.features[0].checks.length && stored.report.commitHash === repo.fixedCommit,
+    `it holds every agreed check (${stored.report.checks.length}) for the commit that was tested`);
+  await api(null, 'GET', `/api/reports/${onChainReportHash}`).then(
+    () => { throw new Error('report readable without signing in'); },
+    (err: Error) => ok(/401/.test(err.message), 'reports are not public: signing in as a project member is required')
+  );
+
+  say('Developer asks for more time; the client accepts (FR-6.4)');
+  const { project: p4 } = await api('client', 'POST', '/api/projects', {
+    title: 'Gift cards', summary: 'One feature whose deadline moves by agreement.', repoUrl: REPO_URL,
+    developerWallet: addr.developer, reviewerWallet: addr.reviewer, reviewWindowDays: 5, budget: '40',
+    features: [feature('Gift card balance', 40, [['Login works', 'login.test.js']])],
+  });
+  const { project: p4Agreed } = await api('developer', 'POST', `/api/projects/${p4.id}/accept`);
+  const p4f = p4Agreed.features[0] as { id: string; deadline: string; specHash: string };
+  const p4Create = await escrowAs('client').createProject(addr.developer, addr.reviewer, TOKEN, units(40), 5n * 86_400n,
+    [{ price: units(40), deadline: BigInt(Math.floor(new Date(p4f.deadline).getTime() / 1000)), specHash: p4f.specHash }]);
+  const p4ChainId = (await p4Create.wait())!.logs.map((l: ethers.Log) => { try { return iface.parseLog(l); } catch { return null; } })
+    .find((l: ethers.LogDescription | null) => l?.name === 'ProjectCreated')!.args.projectId.toString();
+  await api('client', 'POST', `/api/projects/${p4.id}/link-chain`, { onChainProjectId: p4ChainId, txHash: p4Create.hash });
+  await tx(escrowAs('developer').acceptProject(BigInt(p4ChainId)));
+  await tx(tokenAs('client').mint(addr.client, units(40)));
+  await tx(tokenAs('client').approve(ESCROW, units(40)));
+  const p4Fund = await tx(escrowAs('client').fundProject(BigInt(p4ChainId)));
+  await api('client', 'POST', `/api/projects/${p4.id}/fund`, { fundingTxHash: p4Fund, lockedAmount: '40', onChainProjectId: p4ChainId });
+
+  const newDeadlineSec = Math.floor(new Date(p4f.deadline).getTime() / 1000) + 5 * 86_400;
+  const newDeadlineIso = new Date(newDeadlineSec * 1000).toISOString();
+  await api('developer', 'POST', `/api/projects/${p4.id}/features/${p4f.id}/extension`, { newDeadline: newDeadlineIso, reason: 'Waiting for the card provider sandbox.' }).then(
+    () => { throw new Error('extension recorded without an on-chain request'); },
+    (err: Error) => ok(/400/.test(err.message), 'backend wants the on-chain request first')
+  );
+  const extTx = await tx(escrowAs('developer').requestDeadlineExtension(BigInt(p4ChainId), 0n, BigInt(newDeadlineSec)));
+  const { feature: requested } = await api('developer', 'POST', `/api/projects/${p4.id}/features/${p4f.id}/extension`, {
+    newDeadline: newDeadlineIso, reason: 'Waiting for the card provider sandbox.', txHash: extTx,
+  });
+  ok(new Date(requested.extensionRequestedDeadline).getTime() === newDeadlineSec * 1000, 'request recorded after the backend checked it on-chain');
+  ok((await inbox('client')).notifications.some((n) => n.projectId === p4.id && n.kind === 'Extension'), 'client was notified');
+  const answerTx = await tx(escrowAs('client').respondDeadlineExtension(BigInt(p4ChainId), 0n, BigInt(newDeadlineSec), true));
+  const { feature: extended } = await api('client', 'POST', `/api/projects/${p4.id}/features/${p4f.id}/extension/respond`, { accept: true, txHash: answerTx });
+  const chainP4f = await escrowRead().getFeature(BigInt(p4ChainId), 0n);
+  ok(new Date(extended.deadline).getTime() === newDeadlineSec * 1000 && chainP4f.deadline === BigInt(newDeadlineSec) && extended.extensionRequestedDeadline === null,
+    'client accepted: the deadline moved by 5 days in the contract and in the app');
+  ok((await inbox('developer')).notifications.some((n) => n.projectId === p4.id && n.title.startsWith('Extension accepted')), 'developer was told');
+
+  // A report altered after it was built never gets signed.
+  await api('developer', 'POST', `/api/projects/${p4.id}/features/${p4f.id}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
+  const forged = await fetch(`${API}/api/projects/${p4.id}/features/${p4f.id}/report`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-runner-secret': RUNNER_SECRET },
+    body: JSON.stringify({ report: { ...stored.report, projectId: p4.id, featureId: p4f.id } }),
+  });
+  ok(forged.status === 422 && (await forged.json()).code === 'REPORT_HASH_MISMATCH', 'a report changed after hashing is refused before signing');
+
+  say('Public record shows a project ended early, with the agreed split (FR-6.3, FR-8.3)');
+  const devRecordNow = await api(null, 'GET', `/api/records/${addr.developer}`);
+  const endedSplit = devRecordNow.endedEarly.find((e: { reference: string }) => e.reference === `Escrow #${p2.id.slice(-6).toUpperCase()}`);
+  ok(endedSplit && Number(endedSplit.developerAmount) === 40 && Number(endedSplit.clientAmount) === 110 && endedSplit.role === 'developer',
+    'developer record: ended early, 40 to the developer and 110 back to the client');
+  ok(!JSON.stringify(devRecordNow.endedEarly).includes('newsletter'), 'no project title is shown');
+
+  say('Developer links their GitHub account by signing in with GitHub (FR-1.5)');
+  // A stand-in for github.com: one valid code, one account.
+  const fakeGithub = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'POST' && req.url === '/login/oauth/access_token') {
+        const b = JSON.parse(raw || '{}');
+        const good = b.client_id === 'e2e-github-client' && b.client_secret === 'e2e-github-secret' && b.code === 'good-code';
+        res.end(JSON.stringify(good ? { access_token: 'gh-token-1', token_type: 'bearer' } : { error: 'bad_verification_code', error_description: 'The code is incorrect or expired.' }));
+      } else if (req.method === 'GET' && req.url === '/user' && req.headers.authorization === 'Bearer gh-token-1') {
+        res.end(JSON.stringify({ id: 424242, login: 'daniel-ortiz', html_url: 'https://github.com/daniel-ortiz' }));
+      } else {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ message: 'Bad credentials' }));
+      }
+    });
+  });
+  await new Promise<void>((r) => fakeGithub.listen(4556, '127.0.0.1', r));
+  try {
+    const { authorizeUrl } = await api('developer', 'POST', '/api/users/me/github/start', {});
+    const authUrl = new URL(authorizeUrl);
+    const devState = authUrl.searchParams.get('state')!;
+    ok(authUrl.pathname === '/login/oauth/authorize' && authUrl.searchParams.get('client_id') === 'e2e-github-client' && Boolean(devState),
+      'backend sends the developer to GitHub with a signed one-time state');
+    const { authorizeUrl: clientUrl } = await api('client', 'POST', '/api/users/me/github/start', {});
+    const clientState = new URL(clientUrl).searchParams.get('state')!;
+    await api('developer', 'POST', '/api/users/me/github/callback', { code: 'good-code', state: clientState }).then(
+      () => { throw new Error('linked with someone else\'s state'); },
+      (err: Error) => ok(/400/.test(err.message), "a sign-in started by another account is refused (CSRF protection)")
+    );
+    await api('developer', 'POST', '/api/users/me/github/callback', { code: 'wrong-code', state: devState }).then(
+      () => { throw new Error('linked with a bad code'); },
+      (err: Error) => ok(/502/.test(err.message), 'a code GitHub does not accept is refused')
+    );
+    const { user: linked } = await api('developer', 'POST', '/api/users/me/github/callback', { code: 'good-code', state: devState });
+    ok(linked.githubLogin === 'daniel-ortiz' && linked.githubUrl === 'https://github.com/daniel-ortiz' && Boolean(linked.githubVerifiedAt),
+      'linked: @daniel-ortiz, read from GitHub (no token stored)');
+    await api('client', 'POST', '/api/users/me/github/callback', { code: 'good-code', state: clientState }).then(
+      () => { throw new Error('one GitHub account linked to two wallets'); },
+      (err: Error) => ok(/409/.test(err.message), 'the same GitHub account cannot be linked to a second wallet')
+    );
+    const { user: afterEdit } = await api('developer', 'PUT', '/api/users/me', { githubUrl: 'https://github.com/someone-else' });
+    ok(afterEdit.githubUrl === 'https://github.com/daniel-ortiz', 'a linked GitHub account cannot be changed by typing another link');
+    const devPublic = await api(null, 'GET', `/api/records/${addr.developer}`);
+    ok(devPublic.profile.githubLogin === 'daniel-ortiz', 'the public record shows the verified GitHub account');
+  } finally {
+    await new Promise((r) => fakeGithub.close(r));
+  }
+
+  say('Client deletes their profile data; agreements and on-chain record stay (SRS 6.3)');
+  const { user: wiped, notificationsDeleted } = await api('client', 'DELETE', '/api/users/me/profile');
+  ok(wiped.displayName.startsWith(addr.client.slice(0, 6)) && wiped.bio === '' && wiped.notifications.email === '' && !wiped.notifications.emailEnabled,
+    'name, bio, email and email alerts removed');
+  ok(notificationsDeleted > 0 && (await inbox('client')).notifications.length === 0, `notification inbox deleted (${notificationsDeleted})`);
+  const { project: stillThere } = await api('client', 'GET', `/api/projects/${pid}`);
+  const clientPublic = await api(null, 'GET', `/api/records/${addr.client}`);
+  ok(stillThere.id === pid && clientPublic.onChain.client.projectsFunded >= 1 && !JSON.stringify(clientPublic).includes('Northwind'),
+    'the agreement both sides hold and the on-chain record remain; the old name is gone');
 
   console.log('\nEND-TO-END STORY PASSED');
 }

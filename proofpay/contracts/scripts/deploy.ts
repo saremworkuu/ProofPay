@@ -5,6 +5,10 @@ import { ethers, network } from "hardhat";
  * 6-decimal test token (tUSDC) for the demo. Optionally approves reviewers.
  *
  *   ATTESTER_ADDRESS=0x... REVIEWERS=0xA,0xB npx hardhat run scripts/deploy.ts --network <net>
+ *
+ * Fees for new projects (basis points, 100 = 1%):
+ *   DISPUTE_FEE_BPS   default 200 (2% of the disputed feature, SRS FR-7.9), cap 1000
+ *   PLATFORM_FEE_BPS  default 0 (SRS 5.6 rule 6: 0 in the MVP), cap 500
  */
 async function main() {
   const [deployer] = await ethers.getSigners();
@@ -28,6 +32,16 @@ async function main() {
   await escrow.waitForDeployment();
   const escrowAddress = await escrow.getAddress();
   console.log("ProofPayEscrow deployed to:", escrowAddress);
+
+  const disputeFeeBps = Number(process.env.DISPUTE_FEE_BPS ?? 200);
+  if (disputeFeeBps > 0) {
+    await (await escrow.setDisputeFee(disputeFeeBps)).wait();
+  }
+  const platformFeeBps = Number(process.env.PLATFORM_FEE_BPS ?? 0);
+  if (platformFeeBps > 0) {
+    await (await escrow.setPlatformFee(platformFeeBps, process.env.FEE_RECIPIENT ?? deployer.address)).wait();
+  }
+  console.log(`Fees for new projects: dispute ${disputeFeeBps / 100}%, platform ${platformFeeBps / 100}%`);
 
   const reviewers = (process.env.REVIEWERS ?? "")
     .split(",")

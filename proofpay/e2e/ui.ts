@@ -270,6 +270,23 @@ async function main() {
     await developer.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
     ok('bell shows the unread count; payment and early-end notifications listed; mark all as read clears it');
 
+    console.log('\n11. Feature templates (FR-2.8) and the Amharic interface option (SRS 7.1)');
+    await client.goto(`${WEB}/projects/new`);
+    await client.selectOption('#feature-template', 'login');
+    if ((await client.inputValue('#feat-1-title')) !== 'User login') throw new Error('FAILED: the Login template did not fill the feature');
+    const checkNames = await client.evaluate(() =>
+      Array.from(document.querySelectorAll('input')).map((i) => (i as HTMLInputElement).value)
+    );
+    if (!checkNames.includes('Wrong password is refused')) throw new Error('FAILED: template checks missing');
+    ok('choosing the "Login" template adds a feature with its suggested checks after the existing one');
+    await client.getByRole('button', { name: /^Language/ }).first().click();
+    await client.getByRole('navigation', { name: 'Primary' }).getByText('ፕሮጀክቶች').waitFor();
+    await shot(client, 'amharic');
+    if ((await client.evaluate(() => document.documentElement.lang)) !== 'am') throw new Error('FAILED: page language not set to Amharic');
+    await client.getByRole('button', { name: /^ቋንቋ/ }).first().click();
+    await client.getByRole('navigation', { name: 'Primary' }).getByText('Projects').waitFor();
+    ok('the interface switches to Amharic and back');
+
     console.log('\nUI END-TO-END PASSED');
   } finally {
     await browser.close();

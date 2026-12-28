@@ -10,11 +10,15 @@ import {
 } from '../services/github';
 import { validateRunnerReport } from '../services/report-validation';
 import {
+  ChainVerificationError,
   assertChainFeatureState,
   assertEscrowTxSucceeded,
   isChainEnabled,
+  readChainFeature,
+  readExtensionRequest,
   relayTestResult,
 } from '../services/chain';
+import { hashReport, isReportHash, storeReport } from '../services/storage';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { notifyEvents } from '../services/notifications';
 import { requireAuth } from '../middleware/auth';
@@ -189,26 +193,40 @@ featuresRouter.post(
     }
 
     const body = req.body ?? {};
-    const validation = validateRunnerReport(feature, body);
+    // The full report is the source of truth: its hash is what gets signed and
+    // recorded on-chain, so nothing outside it may influence the result (SRS 5.6 rule 4).
+    const full: Record<string, unknown> | null =
+      body.report && typeof body.report === 'object' && !Array.isArray(body.report) ? body.report : null;
+    if (!full) {
+      throw new AppError(422, 'Send the full report (report) as built by the runner.', 'REPORT_MISSING');
+    }
+    if (!isReportHash(full.reportHash) || hashReport(full) !== full.reportHash) {
+      throw new AppError(422, 'The report does not match its report hash.', 'REPORT_HASH_MISMATCH');
+    }
+    if (full.projectId !== projectId || full.featureId !== featureId) {
+      throw new AppError(422, 'The report is for a different project or feature.', 'REPORT_TARGET_MISMATCH');
+    }
+    const reportHash = full.reportHash as string;
+    const validation = validateRunnerReport(feature, full);
     if (!validation.ok) {
       throw new AppError(422, validation.error, validation.code);
     }
     const repoUrl =
-      typeof body.repoUrl === 'string' && body.repoUrl.trim()
-        ? body.repoUrl.trim()
+      typeof full.repoUrl === 'string' && full.repoUrl.trim()
+        ? full.repoUrl.trim()
         : (feature.submittedRepoUrl ?? project.repoUrl);
     // validateRunnerReport guarantees this equals the submitted commit.
     const commitHash = feature.submittedCommit!.trim();
     const overallPassed = validation.overallPassed;
     const totalDurationMs =
-      Number.isInteger(body.totalDurationMs) && body.totalDurationMs >= 0
-        ? body.totalDurationMs
+      Number.isInteger(full.totalDurationMs) && (full.totalDurationMs as number) >= 0
+        ? (full.totalDurationMs as number)
         : 0;
     const checksJson = {
       checks: validation.checks,
-      reportHash: typeof body.reportHash === 'string' ? body.reportHash : null,
-      resolvedCommit: typeof body.resolvedCommit === 'string' ? body.resolvedCommit : null,
-      runner: body.runner && typeof body.runner === 'object' ? body.runner : null,
+      reportHash,
+      resolvedCommit: typeof full.resolvedCommit === 'string' ? full.resolvedCommit : null,
+      runner: full.runner && typeof full.runner === 'object' ? (full.runner as object) : null,
     };
 
     if (!isValidRepoUrl(repoUrl)) {
@@ -248,10 +266,19 @@ featuresRouter.post(
       );
     }
 
+    // Store the whole report first, so the hash recorded on-chain can always be checked against it.
+    let reportUri: string;
+    try {
+      reportUri = await storeReport(reportHash, full);
+    } catch (err) {
+      throw new AppError(502, `Could not store the report: ${err instanceof Error ? err.message : String(err)}`, 'STORAGE_FAILED');
+    }
+
     const { signature, commitBytes32, signerAddress } = await signTestResultAttestation({
       onChainProjectId: BigInt(project.onChainProjectId),
       onChainFeatureIndex: BigInt(feature.order - 1),
       commitHash,
+      reportHash,
       passed: overallPassed,
       nonce,
       sigDeadline,
@@ -266,6 +293,7 @@ featuresRouter.post(
           onChainProjectId: BigInt(project.onChainProjectId),
           featureIndex: BigInt(feature.order - 1),
           commitBytes32,
+          reportHash,
           passed: overallPassed,
           nonce,
           sigDeadline,
@@ -299,6 +327,8 @@ featuresRouter.post(
           sigDeadline,
           attesterSignature: signature,
           relayTxHash,
+          reportHash,
+          reportUri,
         },
       });
 
@@ -473,5 +503,111 @@ featuresRouter.post(
         price: updated.price.toString(),
       },
     });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Deadline extension (SRS FR-6.4): the developer asks for a later deadline for
+// one unfinished feature; the client accepts or refuses. In chain mode both
+// steps are wallet transactions that the backend checks on-chain first.
+// ---------------------------------------------------------------------------
+
+async function loadExtensionContext(projectId: string, featureId: string) {
+  const project = await prisma.project.findUnique({ where: { id: projectId } });
+  if (!project) throw new AppError(404, 'Project not found.');
+  const feature = await prisma.feature.findFirst({ where: { id: featureId, projectId } });
+  if (!feature) throw new AppError(404, 'Feature not found.');
+  if (project.state !== 'Funded' && project.state !== 'Active') {
+    throw new AppError(409, 'Deadlines can only be extended while the project is funded.');
+  }
+  return { project, feature };
+}
+
+function optionalTxHash(raw: unknown, what: string): string | null {
+  const txHash = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  if (txHash && !TX_HASH_RE.test(txHash)) throw new AppError(400, `Invalid ${what} transaction hash.`);
+  if (isChainEnabled() && !txHash) throw new AppError(400, `Provide the ${what} transaction hash.`);
+  return txHash;
+}
+
+featuresRouter.post(
+  '/:projectId/features/:featureId/extension',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { project, feature } = await loadExtensionContext(req.params.projectId, req.params.featureId);
+    if (project.developerId !== req.auth!.userId) {
+      throw new AppError(403, 'Only the developer can ask for more time.');
+    }
+    if (feature.state !== 'Pending' && feature.state !== 'SubmittedFailed') {
+      throw new AppError(409, 'Only an unfinished feature can get a later deadline.');
+    }
+    const ms = Date.parse(String(req.body?.newDeadline ?? ''));
+    if (!Number.isFinite(ms)) throw new AppError(400, 'newDeadline must be a date.');
+    // Whole seconds, the contract's unit.
+    const newDeadline = new Date(Math.floor(ms / 1000) * 1000);
+    if (newDeadline <= feature.deadline || newDeadline.getTime() <= Date.now()) {
+      throw new AppError(400, 'The new deadline must be later than the current one and in the future.');
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+
+    const txHash = optionalTxHash(req.body?.txHash, 'requestDeadlineExtension');
+    if (isChainEnabled()) {
+      await assertEscrowTxSucceeded(txHash!);
+      const requested = await readExtensionRequest(project.onChainProjectId!, feature.order - 1);
+      if (requested !== BigInt(newDeadline.getTime() / 1000)) {
+        throw new ChainVerificationError('The on-chain request does not match this deadline.');
+      }
+    }
+
+    const updated = await prisma.feature.update({
+      where: { id: feature.id },
+      data: { extensionRequestedDeadline: newDeadline, extensionRequestedAt: new Date(), extensionReason: reason || null },
+    });
+    await notifyEvents.extensionRequested(project.id, feature.id, feature.title, newDeadline);
+    res.json({ feature: { ...updated, price: updated.price.toString() } });
+  })
+);
+
+featuresRouter.post(
+  '/:projectId/features/:featureId/extension/respond',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { project, feature } = await loadExtensionContext(req.params.projectId, req.params.featureId);
+    if (project.clientId !== req.auth!.userId) {
+      throw new AppError(403, 'Only the client can accept or refuse more time.');
+    }
+    const requested = feature.extensionRequestedDeadline;
+    if (!requested) throw new AppError(409, 'There is no open request for more time.', 'NO_EXTENSION_REQUEST');
+    if (typeof req.body?.accept !== 'boolean') throw new AppError(400, 'accept must be true or false.');
+    const accept: boolean = req.body.accept;
+    if (accept && feature.state !== 'Pending' && feature.state !== 'SubmittedFailed') {
+      throw new AppError(409, 'The feature is no longer unfinished, so its deadline cannot change.');
+    }
+
+    const txHash = optionalTxHash(req.body?.txHash, 'respondDeadlineExtension');
+    if (isChainEnabled()) {
+      await assertEscrowTxSucceeded(txHash!);
+      const [open, chainFeature] = await Promise.all([
+        readExtensionRequest(project.onChainProjectId!, feature.order - 1),
+        readChainFeature(project.onChainProjectId!, feature.order - 1),
+      ]);
+      const expected = BigInt(Math.floor(requested.getTime() / 1000));
+      if (open !== 0n) throw new ChainVerificationError('The request is still open on-chain.');
+      if (accept && chainFeature.deadline !== expected) {
+        throw new ChainVerificationError('The on-chain deadline was not moved to the requested date.');
+      }
+    }
+
+    const updated = await prisma.feature.update({
+      where: { id: feature.id },
+      data: {
+        ...(accept ? { deadline: requested } : {}),
+        extensionRequestedDeadline: null,
+        extensionRequestedAt: null,
+        extensionReason: null,
+      },
+    });
+    await notifyEvents.extensionAnswered(project.id, feature.id, feature.title, requested, accept);
+    res.json({ feature: { ...updated, price: updated.price.toString() } });
   })
 );

@@ -59,26 +59,31 @@ export function signSessionToken(payload: AuthContext): string {
   );
 }
 
-export function signOAuthState(userId: string, nonce: string): string {
-  return jwt.sign(
-    { sub: userId, nonce, purpose: 'github_link' },
-    getJwtSecret(),
-    { expiresIn: '10m', algorithm: 'HS256' }
-  );
+/** Short-lived signed token for one purpose (e.g. the GitHub link "state"), bound to a user. */
+export function signPurposeToken(userId: string, purpose: string, minutes = 10): string {
+  return jwt.sign({ sub: userId, purpose, n: crypto.randomBytes(8).toString('hex') }, getJwtSecret(), {
+    expiresIn: minutes * 60,
+    algorithm: 'HS256',
+  });
 }
 
-export function verifyOAuthState(token: string): { userId: string } | null {
+/** Returns the user id if the token is valid, unexpired and for this purpose; otherwise null. */
+export function verifyPurposeToken(token: string, purpose: string): string | null {
   try {
-    const decoded = jwt.verify(token, getJwtSecret(), {
-      algorithms: ['HS256'],
-    }) as jwt.JwtPayload;
-    if (decoded.purpose !== 'github_link' || typeof decoded.sub !== 'string' || !decoded.sub) {
-      return null;
-    }
-    return { userId: decoded.sub };
+    const payload = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as { sub?: string; purpose?: string };
+    return payload.purpose === purpose && typeof payload.sub === 'string' ? payload.sub : null;
   } catch {
     return null;
   }
+}
+
+export function signOAuthState(userId: string, _nonce: string): string {
+  return signPurposeToken(userId, 'github_link', 10);
+}
+
+export function verifyOAuthState(token: string): { userId: string } | null {
+  const userId = verifyPurposeToken(token, 'github_link');
+  return userId ? { userId } : null;
 }
 
 function extractBearerToken(req: Request): string | null {

@@ -28,6 +28,7 @@ const EMAIL_TOGGLE: Record<NotificationKind, EmailToggle | null> = {
   Payment: 'onPaymentReleased',
   Refund: 'onPaymentReleased',
   EarlyCancel: null,
+  Extension: null,
 };
 
 export interface NotifyInput {
@@ -302,6 +303,34 @@ const events = {
       userIds: [p.developerId],
       title: `Funds reclaimed: ${featureTitle}`,
       body: `"${featureTitle}" had no passing submission by its deadline plus grace period, so the client reclaimed its ${amount(price, p.tokenSymbol)}. Other features are not affected.`,
+      link: featureLink(p.id, featureId),
+      projectId: p.id,
+    });
+  },
+
+  async extensionRequested(projectId: string, featureId: string, featureTitle: string, newDeadline: Date) {
+    const p = await loadProject(projectId);
+    if (!p) return;
+    await notify({
+      kind: 'Extension',
+      userIds: [p.clientId],
+      title: `More time requested: ${featureTitle}`,
+      body: `${p.developer.displayName} asked to move the deadline of "${featureTitle}" to ${newDeadline.toUTCString()}. Accept or refuse it on the feature page.`,
+      link: featureLink(p.id, featureId),
+      projectId: p.id,
+    });
+  },
+
+  async extensionAnswered(projectId: string, featureId: string, featureTitle: string, newDeadline: Date, accepted: boolean) {
+    const p = await loadProject(projectId);
+    if (!p) return;
+    await notify({
+      kind: 'Extension',
+      userIds: [p.developerId],
+      title: accepted ? `Extension accepted: ${featureTitle}` : `Extension refused: ${featureTitle}`,
+      body: accepted
+        ? `The client accepted the new deadline for "${featureTitle}": ${newDeadline.toUTCString()}.`
+        : `The client kept the original deadline for "${featureTitle}".`,
       link: featureLink(p.id, featureId),
       projectId: p.id,
     });

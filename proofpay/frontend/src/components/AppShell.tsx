@@ -7,6 +7,7 @@ import { Header } from '@/components/Header';
 import { RoleToolbar } from '@/components/RoleToolbar';
 import { IS_BACKEND } from '@/lib/config';
 import { AuthProvider } from '@/lib/auth-context';
+import { LanguageProvider } from '@/lib/i18n';
 import { RefreshProvider, useTriggerRefresh } from '@/lib/refresh-context';
 
 function ShellInner({ children }: { children: React.ReactNode }) {
@@ -38,7 +39,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       <Header />
       {/* Demo role switcher: mock mode only (real accounts need real wallet signatures) */}
       {!IS_BACKEND && pathname !== '/' && <RoleToolbar onChanged={triggerRefresh} />}
-      <main className="flex-1">{children}</main>
+      <main className="flex-1">
+        {/* Each page fades up when you arrive on it */}
+        <div key={pathname} className="animate-enter">
+          {children}
+        </div>
+      </main>
       <Footer />
     </div>
   );
@@ -46,10 +52,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
-    <AuthProvider>
-      <RefreshProvider>
-        <ShellInner>{children}</ShellInner>
-      </RefreshProvider>
-    </AuthProvider>
+    <LanguageProvider>
+      <AuthProvider>
+        <RefreshProvider>
+          <ShellInner>{children}</ShellInner>
+        </RefreshProvider>
+      </AuthProvider>
+    </LanguageProvider>
   );
 }

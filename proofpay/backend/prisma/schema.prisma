@@ -57,28 +57,33 @@ enum NotificationKind {
   Payment
   Refund
   EarlyCancel
+  Extension
 }
 
 model User {
-  id                   String   @id @default(cuid())
-  wallet               String   @unique
-  role                 UserRole @default(client)
+  id                   String    @id @default(cuid())
+  wallet               String    @unique
+  role                 UserRole  @default(client)
   displayName          String
-  skills               String[] @default([])
-  bio                  String   @default("")
-  githubUrl            String   @default("")
-  reviewerApproved     Boolean  @default(false)
+  skills               String[]  @default([])
+  bio                  String    @default("")
+  githubUrl            String    @default("")
+  /// FR-1.5: GitHub account proven through GitHub sign-in (OAuth), not just typed in.
+  githubLogin          String?
+  githubId             String?   @unique
+  githubVerifiedAt     DateTime?
+  reviewerApproved     Boolean   @default(false)
   reviewerSpecialty    String?
   notifyEmail          String?
-  emailEnabled         Boolean  @default(false)
-  onSubmission         Boolean  @default(true)
-  onTestResult         Boolean  @default(true)
-  onReviewWindowEnding Boolean  @default(true)
-  onDisputeOpened      Boolean  @default(true)
-  onPaymentReleased    Boolean  @default(true)
-  onboarded            Boolean  @default(false)
-  createdAt            DateTime @default(now())
-  updatedAt            DateTime @updatedAt
+  emailEnabled         Boolean   @default(false)
+  onSubmission         Boolean   @default(true)
+  onTestResult         Boolean   @default(true)
+  onReviewWindowEnding Boolean   @default(true)
+  onDisputeOpened      Boolean   @default(true)
+  onPaymentReleased    Boolean   @default(true)
+  onboarded            Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   clientProjects    Project[]       @relation("ClientProjects")
   developerProjects Project[]       @relation("DeveloperProjects")
@@ -119,6 +124,9 @@ model Project {
   developerAccepted Boolean      @default(false)
   fundingTxHash     String?
   fundedAt          DateTime?
+  /// Fees fixed when the agreement was made (basis points; 100 = 1%). SRS 5.6 rule 6, FR-7.9.
+  platformFeeBps    Int          @default(0)
+  disputeFeeBps     Int          @default(0)
 
   // Mutual early cancel (SRS FR-6.3): the open offer, then the accepted split.
   cancelProposedById    String?
@@ -148,25 +156,29 @@ model Project {
 }
 
 model Feature {
-  id                     String       @id @default(cuid())
-  projectId              String
-  project                Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  order                  Int
-  title                  String
-  description            String
-  price                  Decimal      @db.Decimal(18, 6)
-  deadline               DateTime
-  specHash               String
-  state                  FeatureState @default(Pending)
-  submittedRepoUrl       String?
-  submittedCommit        String?
-  submittedAt            DateTime?
-  reviewWindowEndsAt     DateTime?
-  settlementTxHash       String?
-  settledAt              DateTime?
-  windowEndingNotifiedAt DateTime?
-  createdAt              DateTime     @default(now())
-  updatedAt              DateTime     @updatedAt
+  id                         String       @id @default(cuid())
+  projectId                  String
+  project                    Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  order                      Int
+  title                      String
+  description                String
+  price                      Decimal      @db.Decimal(18, 6)
+  deadline                   DateTime
+  specHash                   String
+  state                      FeatureState @default(Pending)
+  submittedRepoUrl           String?
+  submittedCommit            String?
+  submittedAt                DateTime?
+  reviewWindowEndsAt         DateTime?
+  settlementTxHash           String?
+  settledAt                  DateTime?
+  windowEndingNotifiedAt     DateTime?
+  /// FR-6.4: a later deadline the developer asked for, waiting for the client.
+  extensionRequestedDeadline DateTime?
+  extensionRequestedAt       DateTime?
+  extensionReason            String?
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
 
   checks   TestCheckSpec[]
   reports  TestReport[]
@@ -198,6 +210,10 @@ model TestReport {
   sigDeadline       BigInt
   attesterSignature String
   relayTxHash       String?
+  /// Hash of the full stored report; signed by the attester and recorded on-chain (SRS 5.6 rule 4).
+  reportHash        String?
+  /// Where the full report is stored: local:<hash> or ipfs://<cid> (SRS 3).
+  reportUri         String?
   executedAt        DateTime @default(now())
 
   @@unique([featureId, nonce])
@@ -226,6 +242,8 @@ model Dispute {
   status           DisputeStatus @default(Open)
   resolutionNote   String?
   resolutionTxHash String?
+  /// FR-7.9: fee the client staked to open this dispute (0 when the developer opened it).
+  feeAmount        Decimal       @default(0) @db.Decimal(18, 6)
   createdAt        DateTime      @default(now())
   resolvedAt       DateTime?
 

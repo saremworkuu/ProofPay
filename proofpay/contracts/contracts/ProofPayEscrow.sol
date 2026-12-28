@@ -13,8 +13,9 @@ import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 /// @notice Milestone-based freelance escrow on testnet.
 ///         Full budget is locked up front and released one feature at a time
 ///         after EIP-712 signed automated test results pass.
-///         Admin can manage reviewers, update the test attester, and pause new
-///         projects, but can never withdraw, redirect, or settle escrowed funds.
+///         Admin can manage reviewers, change the test attester (only after a
+///         public delay), set the fees for future projects within fixed caps, and
+///         pause new projects, but can never withdraw, redirect, or settle escrowed funds.
 contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     using SafeERC20 for IERC20;
 
@@ -22,10 +23,18 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     uint256 public constant GRACE_PERIOD = 3 days;
     /// @notice A reviewer who has not decided by then is replaced by the fallback rule (SRS FR-7.7).
     uint256 public constant REVIEWER_TIMEOUT = 7 days;
+    /// @notice A new attester key only takes effect this long after it is announced (SRS 9, key theft).
+    uint256 public constant ATTESTER_CHANGE_DELAY = 2 days;
+    uint256 public constant BPS = 10_000;
+    /// @notice Platform fee cap: 5% of each payment to a developer (SRS 5.6 rule 6).
+    uint16 public constant MAX_PLATFORM_FEE_BPS = 500;
+    /// @notice Dispute fee cap: 10% of the disputed feature's price (SRS FR-7.9).
+    uint16 public constant MAX_DISPUTE_FEE_BPS = 1_000;
 
+    /// @dev The report hash binds the signature to the exact stored test report (SRS 5.6 rule 4).
     bytes32 public constant TEST_RESULT_TYPEHASH =
         keccak256(
-            "TestResult(uint256 projectId,uint256 featureId,bytes32 commitHash,bool passed,uint256 nonce,uint256 deadline)"
+            "TestResult(uint256 projectId,uint256 featureId,bytes32 commitHash,bytes32 reportHash,bool passed,uint256 nonce,uint256 deadline)"
         );
 
     enum ProjectState {
@@ -104,6 +113,18 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     address public attester;
     uint256 public nextProjectId = 1;
 
+    /// @notice Announced attester change: who, and from when it may be applied (SRS 9).
+    address public pendingAttester;
+    uint256 public attesterChangeAvailableAt;
+
+    /// @notice Fees for projects created from now on. Each project keeps the fees it was
+    /// created with, so a later change never touches money already in escrow (NFR-9).
+    uint16 public platformFeeBps; // 0 in the MVP
+    address public feeRecipient;
+    uint16 public disputeFeeBps;
+    mapping(uint256 => uint16) public projectPlatformFeeBps;
+    mapping(uint256 => uint16) public projectDisputeFeeBps;
+
     mapping(address => bool) public approvedReviewers;
     mapping(uint256 => Project) private _projects;
     mapping(uint256 => mapping(uint256 => Feature)) private _features;
@@ -117,6 +138,12 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     mapping(uint256 => mapping(uint256 => uint256)) public disputeOpenedAt;
     // projectId => featureId => a dispute on failed checks already timed out once
     mapping(uint256 => mapping(uint256 => bool)) public failedDisputeTimedOut;
+    // projectId => featureId => dispute fee the client paid and the contract holds (FR-7.9)
+    mapping(uint256 => mapping(uint256 => uint256)) public disputeFeeHeld;
+    // projectId => featureId => deadline the developer asked for, awaiting the client (FR-6.4)
+    mapping(uint256 => mapping(uint256 => uint256)) public extensionRequests;
+    // projectId => featureId => hash of the latest signed test report (SRS 5.6 rule 4)
+    mapping(uint256 => mapping(uint256 => bytes32)) public reportHashes;
 
     // Errors
     error InvalidAddress();
@@ -144,6 +171,13 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     error CancelProposalStale(uint256 proposedLocked, uint256 currentLocked);
     error ReviewerTimeoutNotReached(uint256 availableAt);
     error DisputeAlreadyTimedOut();
+    error InvalidReportHash();
+    error FeeAboveCap(uint256 cap);
+    error NoPendingAttester();
+    error AttesterChangeNotReady(uint256 availableAt);
+    error InvalidExtension();
+    error NoExtensionRequest();
+    error ExtensionMismatch(uint256 requested, uint256 given);
 
     // Events
     event ReviewerUpdated(address indexed reviewer, bool approved);
@@ -162,10 +196,20 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     event ProjectAgreed(uint256 indexed projectId);
     event ProjectCancelled(uint256 indexed projectId, address indexed cancelledBy);
     event ProjectFunded(uint256 indexed projectId, uint256 amount);
+    event AttesterChangeProposed(address indexed newAttester, uint256 availableAt);
+    event AttesterChangeCancelled(address indexed cancelledAttester);
+    event PlatformFeeUpdated(uint16 feeBps, address indexed recipient);
+    event DisputeFeeUpdated(uint16 feeBps);
+    event PlatformFeeCharged(uint256 indexed projectId, uint256 indexed featureId, uint256 amount);
+    event DisputeFeePaid(uint256 indexed projectId, uint256 indexed featureId, uint256 amount);
+    event DisputeFeeSettled(uint256 indexed projectId, uint256 indexed featureId, address indexed to, uint256 amount);
+    event DeadlineExtensionRequested(uint256 indexed projectId, uint256 indexed featureId, uint256 newDeadline);
+    event DeadlineExtensionAnswered(uint256 indexed projectId, uint256 indexed featureId, uint256 newDeadline, bool accepted);
     event TestResultRecorded(
         uint256 indexed projectId,
         uint256 indexed featureId,
         bytes32 commitHash,
+        bytes32 reportHash,
         bool passed,
         uint256 reviewWindowEndsAt,
         uint256 nonce
@@ -227,6 +271,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             revert InvalidAddress();
         }
         attester = initialAttester;
+        feeRecipient = initialOwner;
         emit AttesterUpdated(address(0), initialAttester);
     }
 
@@ -240,11 +285,49 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         emit ReviewerUpdated(reviewer, approved);
     }
 
-    function setAttester(address newAttester) external onlyOwner {
+    /// @notice Announces a new attester key. It can only be applied after
+    /// ATTESTER_CHANGE_DELAY, so everyone sees the change coming (SRS 9).
+    /// To stop a stolen key at once, pause new projects and announce a new key.
+    function proposeAttester(address newAttester) external onlyOwner {
         if (newAttester == address(0)) revert InvalidAddress();
+        pendingAttester = newAttester;
+        attesterChangeAvailableAt = block.timestamp + ATTESTER_CHANGE_DELAY;
+        emit AttesterChangeProposed(newAttester, attesterChangeAvailableAt);
+    }
+
+    function cancelAttesterChange() external onlyOwner {
+        address pending = pendingAttester;
+        if (pending == address(0)) revert NoPendingAttester();
+        pendingAttester = address(0);
+        attesterChangeAvailableAt = 0;
+        emit AttesterChangeCancelled(pending);
+    }
+
+    function applyAttesterChange() external onlyOwner {
+        address next = pendingAttester;
+        if (next == address(0)) revert NoPendingAttester();
+        if (block.timestamp < attesterChangeAvailableAt) revert AttesterChangeNotReady(attesterChangeAvailableAt);
         address prev = attester;
-        attester = newAttester;
-        emit AttesterUpdated(prev, newAttester);
+        attester = next;
+        pendingAttester = address(0);
+        attesterChangeAvailableAt = 0;
+        emit AttesterUpdated(prev, next);
+    }
+
+    /// @notice Platform fee for projects created from now on, capped (SRS 5.6 rule 6).
+    function setPlatformFee(uint16 feeBps, address recipient) external onlyOwner {
+        if (feeBps > MAX_PLATFORM_FEE_BPS) revert FeeAboveCap(MAX_PLATFORM_FEE_BPS);
+        if (recipient == address(0)) revert InvalidAddress();
+        platformFeeBps = feeBps;
+        feeRecipient = recipient;
+        emit PlatformFeeUpdated(feeBps, recipient);
+    }
+
+    /// @notice Dispute fee for projects created from now on, capped (SRS FR-7.9).
+    function setDisputeFee(uint16 feeBps) external onlyOwner {
+        if (feeBps > MAX_DISPUTE_FEE_BPS) revert FeeAboveCap(MAX_DISPUTE_FEE_BPS);
+        disputeFeeBps = feeBps;
+        emit DisputeFeeUpdated(feeBps);
     }
 
     /// @notice Pauses creation of NEW projects only. Existing escrows continue normally.
@@ -304,6 +387,9 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             developerAccepted: false,
             state: ProjectState.Draft
         });
+
+        projectPlatformFeeBps[projectId] = platformFeeBps;
+        projectDisputeFeeBps[projectId] = disputeFeeBps;
 
         for (uint256 i = 0; i < featureInputs.length; i++) {
             _features[projectId][i] = Feature({
@@ -391,6 +477,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         uint256 projectId,
         uint256 featureId,
         bytes32 commitHash,
+        bytes32 reportHash,
         bool passed,
         uint256 nonce,
         uint256 deadline,
@@ -405,27 +492,18 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (f.state != FeatureState.Pending && f.state != FeatureState.SubmittedFailed) {
             revert InvalidFeatureState(f.state);
         }
+        if (reportHash == bytes32(0)) revert InvalidReportHash();
         if (block.timestamp > deadline) revert SignatureExpired();
         if (usedNonces[projectId][featureId][nonce]) revert NonceAlreadyUsed();
 
-        bytes32 structHash = keccak256(
-            abi.encode(
-                TEST_RESULT_TYPEHASH,
-                projectId,
-                featureId,
-                commitHash,
-                passed,
-                nonce,
-                deadline
-            )
-        );
-        bytes32 digest = _hashTypedDataV4(structHash);
-        address signer = ECDSA.recover(digest, signature);
-        if (signer != attester) revert InvalidAttestationSignature();
+        if (_attestationSigner(projectId, featureId, commitHash, reportHash, passed, nonce, deadline, signature) != attester) {
+            revert InvalidAttestationSignature();
+        }
 
         // Consume nonce and apply state changes
         usedNonces[projectId][featureId][nonce] = true;
         f.latestCommitHash = commitHash;
+        reportHashes[projectId][featureId] = reportHash;
 
         if (p.state == ProjectState.Funded) {
             p.state = ProjectState.Active;
@@ -445,6 +523,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             projectId,
             featureId,
             commitHash,
+            reportHash,
             passed,
             f.reviewWindowEndsAt,
             nonce
@@ -470,7 +549,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             _emitClientRecord(p.client);
         }
 
-        IERC20(p.token).safeTransfer(p.developer, f.price);
+        _payDeveloper(p, projectId, featureId, f.price);
     }
 
     /// @notice After the review window ends with no dispute, ANYONE may trigger release
@@ -488,7 +567,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         emit FeaturePaid(projectId, featureId, p.developer, f.price);
         _recordPaid(p.developer);
 
-        IERC20(p.token).safeTransfer(p.developer, f.price);
+        _payDeveloper(p, projectId, featureId, f.price);
     }
 
     function reclaimOverdue(uint256 projectId, uint256 featureId) external nonReentrant {
@@ -518,7 +597,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         uint256 projectId,
         uint256 featureId,
         bytes32 checkIdHash
-    ) external {
+    ) external nonReentrant {
         Project storage p = _getProject(projectId);
         if (msg.sender != p.client && msg.sender != p.developer) {
             revert UnauthorizedRole();
@@ -547,6 +626,13 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (msg.sender == p.client) {
             _clientRecords[p.client].disputesOpened += 1;
             _emitClientRecord(p.client);
+            // FR-7.9: the client stakes a small fee, returned unless the reviewer rules against them.
+            uint256 fee = (f.price * projectDisputeFeeBps[projectId]) / BPS;
+            if (fee > 0) {
+                disputeFeeHeld[projectId][featureId] = fee;
+                emit DisputeFeePaid(projectId, featureId, fee);
+                IERC20(p.token).safeTransferFrom(msg.sender, address(this), fee);
+            }
         }
     }
 
@@ -566,6 +652,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (payDeveloper) {
             emit DisputeResolved(projectId, featureId, msg.sender, true);
             _payDisputedFeature(p, f, projectId, featureId);
+            // The reviewer rejected the client's dispute: the fee goes to the developer.
+            _settleDisputeFee(p, projectId, featureId, p.developer);
         } else {
             _markSettled(p, f, projectId, FeatureState.Refunded);
             emit DisputeResolved(projectId, featureId, msg.sender, false);
@@ -573,6 +661,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             dev.disputesLost += 1;
             _emitDeveloperRecord(p.developer);
             IERC20(p.token).safeTransfer(p.client, f.price);
+            _settleDisputeFee(p, projectId, featureId, p.client);
         }
     }
 
@@ -597,6 +686,50 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             failedDisputeTimedOut[projectId][featureId] = true;
             emit DisputeTimedOut(projectId, featureId, false);
         }
+        // Nobody rejected the dispute, so the client gets the fee back.
+        _settleDisputeFee(p, projectId, featureId, p.client);
+    }
+
+    // -------------------------------------------------------------------------
+    // Deadline extension (SRS FR-6.4): the developer asks, the client accepts or refuses.
+    // -------------------------------------------------------------------------
+
+    /// @notice Asking again replaces the open request.
+    function requestDeadlineExtension(uint256 projectId, uint256 featureId, uint256 newDeadline) external {
+        Project storage p = _getProject(projectId);
+        if (msg.sender != p.developer) revert UnauthorizedRole();
+        _requireFundedOrActive(p);
+        Feature storage f = _getFeature(p, projectId, featureId);
+        if (f.state != FeatureState.Pending && f.state != FeatureState.SubmittedFailed) {
+            revert InvalidFeatureState(f.state);
+        }
+        if (newDeadline <= f.deadline || newDeadline <= block.timestamp) revert InvalidExtension();
+        extensionRequests[projectId][featureId] = newDeadline;
+        emit DeadlineExtensionRequested(projectId, featureId, newDeadline);
+    }
+
+    /// @notice newDeadline must repeat the request, so a replaced request is never accepted by mistake.
+    function respondDeadlineExtension(
+        uint256 projectId,
+        uint256 featureId,
+        uint256 newDeadline,
+        bool accept
+    ) external {
+        Project storage p = _getProject(projectId);
+        if (msg.sender != p.client) revert UnauthorizedRole();
+        Feature storage f = _getFeature(p, projectId, featureId);
+        uint256 requested = extensionRequests[projectId][featureId];
+        if (requested == 0) revert NoExtensionRequest();
+        if (requested != newDeadline) revert ExtensionMismatch(requested, newDeadline);
+        delete extensionRequests[projectId][featureId];
+        if (accept) {
+            _requireFundedOrActive(p);
+            if (f.state != FeatureState.Pending && f.state != FeatureState.SubmittedFailed) {
+                revert InvalidFeatureState(f.state);
+            }
+            f.deadline = newDeadline;
+        }
+        emit DeadlineExtensionAnswered(projectId, featureId, newDeadline, accept);
     }
 
     // -------------------------------------------------------------------------
@@ -647,9 +780,17 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (locked != c.lockedAmount) revert CancelProposalStale(c.lockedAmount, locked);
 
         delete _cancelProposals[projectId];
+        uint256 feesBack = 0;
         for (uint256 i = 0; i < p.featureCount; i++) {
             Feature storage f = _features[projectId][i];
             if (_isOpen(f.state)) f.state = FeatureState.Cancelled;
+            uint256 held = disputeFeeHeld[projectId][i];
+            if (held > 0) {
+                // An open dispute ends by agreement, not by a ruling: the client gets the fee back.
+                disputeFeeHeld[projectId][i] = 0;
+                feesBack += held;
+                emit DisputeFeeSettled(projectId, i, p.client, held);
+            }
         }
         p.settledCount = p.featureCount;
         p.state = ProjectState.Cancelled;
@@ -658,8 +799,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         emit MutualCancelAccepted(projectId, developerAmount, clientAmount);
         emit ProjectCancelled(projectId, msg.sender);
 
-        if (developerAmount > 0) IERC20(p.token).safeTransfer(p.developer, developerAmount);
-        if (clientAmount > 0) IERC20(p.token).safeTransfer(p.client, clientAmount);
+        if (developerAmount > 0) _payDeveloper(p, projectId, type(uint256).max, developerAmount);
+        if (clientAmount + feesBack > 0) IERC20(p.token).safeTransfer(p.client, clientAmount + feesBack);
     }
 
     // -------------------------------------------------------------------------
@@ -717,6 +858,22 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         return _features[projectId][featureId];
     }
 
+    function _attestationSigner(
+        uint256 projectId,
+        uint256 featureId,
+        bytes32 commitHash,
+        bytes32 reportHash,
+        bool passed,
+        uint256 nonce,
+        uint256 deadline,
+        bytes calldata signature
+    ) internal view returns (address) {
+        bytes32 structHash = keccak256(
+            abi.encode(TEST_RESULT_TYPEHASH, projectId, featureId, commitHash, reportHash, passed, nonce, deadline)
+        );
+        return ECDSA.recover(_hashTypedDataV4(structHash), signature);
+    }
+
     function _isOpen(FeatureState s) internal pure returns (bool) {
         return
             s == FeatureState.Pending ||
@@ -751,7 +908,27 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         _clientRecords[p.client].disputesLost += 1;
         _emitDeveloperRecord(p.developer);
         _emitClientRecord(p.client);
-        IERC20(p.token).safeTransfer(p.developer, f.price);
+        _payDeveloper(p, projectId, featureId, f.price);
+    }
+
+    /// @dev Pays the developer, minus the platform fee fixed when the project was created.
+    /// featureId is type(uint256).max for a mutual-cancel share.
+    function _payDeveloper(Project storage p, uint256 projectId, uint256 featureId, uint256 amount) internal {
+        uint256 fee = (amount * projectPlatformFeeBps[projectId]) / BPS;
+        if (fee > 0) {
+            emit PlatformFeeCharged(projectId, featureId, fee);
+            IERC20(p.token).safeTransfer(feeRecipient, fee);
+        }
+        IERC20(p.token).safeTransfer(p.developer, amount - fee);
+    }
+
+    /// @dev Releases a held dispute fee, if any, to `to`.
+    function _settleDisputeFee(Project storage p, uint256 projectId, uint256 featureId, address to) internal {
+        uint256 held = disputeFeeHeld[projectId][featureId];
+        if (held == 0) return;
+        disputeFeeHeld[projectId][featureId] = 0;
+        emit DisputeFeeSettled(projectId, featureId, to, held);
+        IERC20(p.token).safeTransfer(to, held);
     }
 
     function _recordPaid(address developer) internal {

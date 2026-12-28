@@ -8,6 +8,7 @@ export const TEST_RESULT_TYPES = {
     { name: 'projectId', type: 'uint256' },
     { name: 'featureId', type: 'uint256' },
     { name: 'commitHash', type: 'bytes32' },
+    { name: 'reportHash', type: 'bytes32' },
     { name: 'passed', type: 'bool' },
     { name: 'nonce', type: 'uint256' },
     { name: 'deadline', type: 'uint256' },
@@ -18,6 +19,8 @@ export interface SignTestResultInput {
   onChainProjectId: bigint;
   onChainFeatureIndex: bigint;
   commitHash: string;
+  /** keccak256 of the full stored report (0x + 64 hex). */
+  reportHash: string;
   passed: boolean;
   nonce: bigint;
   sigDeadline: bigint;
@@ -62,6 +65,7 @@ export async function signTestResultAttestation(
     projectId: input.onChainProjectId,
     featureId: input.onChainFeatureIndex,
     commitHash: commitBytes32,
+    reportHash: input.reportHash,
     passed: input.passed,
     nonce: input.nonce,
     deadline: input.sigDeadline,

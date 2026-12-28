@@ -13,7 +13,7 @@ developer submits ──► backend POST /features/:id/submit ──► workflow
   test    (no secrets)                checkout exact commit, run each check in a no-network container
   report  (has secret, no dev code)   re-check report hash, POST /features/:id/report
                                                               │
-backend validates the report against the locked checks, derives pass/fail, signs EIP-712 TestResult
+backend re-hashes the full report, stores it, checks it against the locked checks, derives pass/fail, signs EIP-712 TestResult (with the report hash)
 ```
 
 | Script | Step |
@@ -21,7 +21,7 @@ backend validates the report against the locked checks, derives pass/fail, signs
 | `scripts/verify-tests.ts` | Fetch locked spec, recompute `specHash`, confirm repo and commit match the submission |
 | `scripts/run-checks.ts` | Install dependencies, then run every check in Docker (`--network none`, 2 GB, 2 CPUs, 512 PIDs, 10 min timeout) |
 | `scripts/build-report.ts` | One result per locked check (a missing result counts as failed), deterministic `reportHash`, job summary table |
-| `scripts/send-result.ts` | Re-verify `reportHash`, post with nonce `runId * 1000 + attempt` so a run is never recorded twice |
+| `scripts/send-result.ts` | Re-verify `reportHash`, post the full report with nonce `runId * 1000 + attempt` so a run is never recorded twice |
 
 ## Setup
 
