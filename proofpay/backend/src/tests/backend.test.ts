@@ -126,6 +126,9 @@ describe('ProofPay backend security & signing helpers', () => {
   });
 
   it('builds GitHub OAuth URLs and verifies signed OAuth state (FR-1.5)', () => {
+    // The state is signed with JWT_SECRET; set one so the test does not depend on
+    // the machine (with NODE_ENV=production and no secret, signing refuses to run).
+    process.env.JWT_SECRET = 'test-jwt-secret-for-oauth-state';
     delete process.env.GITHUB_CLIENT_ID;
     delete process.env.GITHUB_CLIENT_SECRET;
     expect(getGitHubOAuthConfig()).toBeNull();
