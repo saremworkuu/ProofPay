@@ -30,7 +30,7 @@ It follows SRS Appendix A (an online shop with a 300-token budget). Each person 
 | Login (80) | Runner passes all 3 checks, the result is relayed on-chain, the client approves, the developer gets exactly 80 | AT-2, AT-4 |
 | Checkout (120) | First commit fails "Cart total is correct"; the feature stays locked and can't be paid; the fix passes and is approved | AT-3 |
 | Product list (100) | Passes; the client disputes one named check; only that feature freezes; the reviewer rules "pay developer" | AT-6, FR-7 |
-| Records | Project Completed, escrow empty, developer record shows 3 paid and 1 dispute won, with no private project details | FR-8 |
+| Records | Project Completed, escrow empty, developer record shows 3 paid and 1 dispute won, with no private project details; the contract's own counters went up by exactly the story's outcomes (developer: 3 delivered, 3 paid, 1 dispute won; client: 1 funded, 2 paid on time, 1 dispute opened and lost) | FR-8.1 to FR-8.4 |
 
 Time-based rules (release after the review window, reclaim after deadline plus grace) need the chain clock moved forward. The contract tests cover them (`../contracts`, AT-5 and AT-8).
 
@@ -41,7 +41,7 @@ Time-based rules (release after the review window, reclaim after deadline plus g
 3. **Escrow (30 s).** The client deposits 300 test tokens. The contract holds the money, not ProofPay; admins can't touch it.
 4. **Work gets paid (1.5 min).** The developer submits a commit, and the agreed tests run on the exact commit. Login passes, and the client approves: 80 paid instantly. Checkout fails one check, and both sides see the same report; its 120 stays locked until the fix passes.
 5. **Dispute (1 min).** The client disputes one named check on the product list. The reviewer judges only that check against the agreement, so a new request becomes a new feature, not a reason to withhold pay.
-6. **Trust (30 s).** Public records show delivery and payment history with no private details. Testnet only (see SRS 2.7 legal note).
+6. **Trust (30 s).** Public records show delivery and payment history with no private details. The "Recorded on the blockchain" panel is read straight from the contract, so it moves with the wallet and nobody has to trust our server for it. Testnet only (see SRS 2.7 legal note).
 
 **Backup recording:** `npm run e2e` prints the whole story with real transaction results. Record the terminal as a fallback in case the live demo fails.
 

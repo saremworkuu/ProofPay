@@ -181,8 +181,18 @@ export interface SystemSettings {
   updatedBy: string;
 }
 
+/** Counters the escrow contract itself keeps per wallet (SRS FR-8.1, FR-8.2). */
+export interface OnChainReputation {
+  contract: string;
+  chainId: number;
+  developer: { featuresDelivered: number; featuresPaid: number; disputesWon: number; disputesLost: number };
+  client: { projectsFunded: number; featuresPaidOnTime: number; disputesOpened: number; disputesLost: number };
+}
+
 export interface WalletRecordSummary {
   profile: UserProfile;
+  /** Present when the backend reads a live contract; absent in the local demo mode. */
+  onChain?: OnChainReputation | null;
   projectsCompleted: number;
   projectsActive: number;
   featuresPaid: number;

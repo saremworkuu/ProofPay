@@ -729,6 +729,7 @@ export const httpApi = {
     });
     return {
       profile,
+      onChain: data.onChain ?? null,
       projectsCompleted: s.projectsCompleted ?? 0,
       projectsActive: s.projectsActive ?? 0,
       featuresPaid: s.paidCount ?? 0,

@@ -221,8 +221,9 @@ async function main() {
     console.log('\n8. Public record page');
     await client.goto(`${WEB}/records/${DEVELOPER}`);
     await expectText(client, 'Yonas Bekele');
+    await expectText(client, 'Recorded on the blockchain');
     await shot(client, 'developer-record');
-    ok('developer record page renders from the backend');
+    ok('developer record page renders, including the counters read from the contract');
 
     console.log('\nUI END-TO-END PASSED');
   } finally {

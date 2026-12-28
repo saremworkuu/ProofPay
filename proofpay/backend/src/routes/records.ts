@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
 import { AppError, asyncHandler } from '../middleware/errors';
+import { isChainEnabled, readChainReputation, type ChainReputation } from '../services/chain';
 
 export const recordsRouter = Router();
 
@@ -21,6 +22,18 @@ recordsRouter.get(
     const checksummed = ethers.getAddress(rawWallet);
     const walletLower = checksummed.toLowerCase();
 
+    // The contract's own counters are the portable record (FR-8.4): anyone can read
+    // them from the chain without trusting this backend. Null in database-only mode
+    // or if the RPC is unreachable (the page then falls back to the database view).
+    let onChain: ChainReputation | null = null;
+    if (isChainEnabled()) {
+      try {
+        onChain = await readChainReputation(checksummed);
+      } catch (err) {
+        console.warn('[records] could not read on-chain reputation:', (err as Error).message);
+      }
+    }
+
     const user = await prisma.user.findUnique({
       where: { wallet: walletLower },
       select: {
@@ -38,6 +51,7 @@ recordsRouter.get(
       res.json({
         wallet: checksummed,
         found: false,
+        onChain,
         summary: {
           totalSettled: 0,
           paidCount: 0,
@@ -149,6 +163,7 @@ recordsRouter.get(
     res.json({
       wallet: checksummed,
       found: true,
+      onChain,
       profile: {
         displayName: user.displayName,
         role: user.role,

@@ -477,4 +477,66 @@ describe("ProofPayEscrow", function () {
       ).to.be.revertedWithCustomError(escrow, "ReviewWindowClosed");
     });
   });
+
+  describe("On-chain reputation (FR-8.1, FR-8.2, FR-8.4)", function () {
+    it("records developer and client counters across projects for every outcome", async function () {
+      const { escrow, attester, client, developer, reviewer, stranger, signTestResult, createAgreedFundedProject } =
+        await deployFixture();
+      const expiry = async () => BigInt((await time.latest()) + DAY);
+      const result = async (projectId: bigint, fid: bigint, passed: boolean, nonce: bigint) => {
+        const commit = ethers.id(`p${projectId}-f${fid}-n${nonce}`);
+        const sigExpiry = await expiry();
+        const sig = await signTestResult(attester, projectId, fid, commit, passed, nonce, sigExpiry);
+        return escrow.submitTestResult(projectId, fid, commit, passed, nonce, sigExpiry, sig);
+      };
+
+      // Project A: feature 0 passes and the client approves in time; feature 1 passes,
+      // the client disputes it and the reviewer refunds the client.
+      const a = await createAgreedFundedProject(2);
+      await expect(result(a.projectId, 0n, true, 1n))
+        .to.emit(escrow, "ReputationUpdated")
+        .withArgs(developer.address, true, 1n, 0n, 0n, 0n);
+      await escrow.connect(client).approveAndRelease(a.projectId, 0n);
+      await result(a.projectId, 1n, true, 1n);
+      await escrow.connect(client).openDispute(a.projectId, 1n, ethers.id("check"));
+      await escrow.connect(reviewer).resolveDispute(a.projectId, 1n, false);
+
+      // Project B: feature 0 fails, the developer disputes and the reviewer pays the developer;
+      // feature 1 passes, the client never responds and a stranger releases after the window.
+      const b = await createAgreedFundedProject(2);
+      await result(b.projectId, 0n, false, 1n);
+      await escrow.connect(developer).openDispute(b.projectId, 0n, ethers.id("check"));
+      await escrow.connect(reviewer).resolveDispute(b.projectId, 0n, true);
+      await result(b.projectId, 1n, true, 1n);
+      await time.increase(FIVE_DAYS + 1);
+      await escrow.connect(stranger).releaseAfterWindow(b.projectId, 1n);
+
+      const dev = await escrow.getDeveloperRecord(developer.address);
+      expect(dev.featuresDelivered).to.equal(4n);
+      expect(dev.featuresPaid).to.equal(3n);
+      expect(dev.disputesWon).to.equal(1n);
+      expect(dev.disputesLost).to.equal(1n);
+
+      const cl = await escrow.getClientRecord(client.address);
+      expect(cl.projectsFunded).to.equal(2n);
+      expect(cl.featuresPaidOnTime).to.equal(1n); // only the in-window approval counts
+      expect(cl.disputesOpened).to.equal(1n); // the developer opened the other dispute
+      expect(cl.disputesLost).to.equal(1n);
+
+      // Roles do not leak into each other, and uninvolved wallets stay empty.
+      expect((await escrow.getClientRecord(developer.address)).projectsFunded).to.equal(0n);
+      expect((await escrow.getDeveloperRecord(stranger.address)).featuresPaid).to.equal(0n);
+    });
+
+    it("does not count an approval made after the review window as on time", async function () {
+      const { escrow, attester, client, signTestResult, createAgreedFundedProject } = await deployFixture();
+      const { projectId } = await createAgreedFundedProject(1);
+      const sigExpiry = BigInt((await time.latest()) + DAY);
+      const sig = await signTestResult(attester, projectId, 0n, ethers.id("c"), true, 1n, sigExpiry);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("c"), true, 1n, sigExpiry, sig);
+      await time.increase(FIVE_DAYS + 1);
+      await escrow.connect(client).approveAndRelease(projectId, 0n);
+      expect((await escrow.getClientRecord(client.address)).featuresPaidOnTime).to.equal(0n);
+    });
+  });
 });

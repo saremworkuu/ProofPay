@@ -1,8 +1,8 @@
 'use client';
 
-import { ExternalLink, ShieldCheck } from 'lucide-react';
+import { ExternalLink, Link2, ShieldCheck } from 'lucide-react';
 import { formatTokenAmount, shortenTxHash } from '../lib/contract';
-import { WalletRecordSummary } from '../lib/types';
+import { OnChainReputation, WalletRecordSummary } from '../lib/types';
 import { shortenWallet } from '../lib/wallet';
 import { StatusBadge } from './StatusBadge';
 
@@ -89,6 +89,8 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
         </div>
       </dl>
 
+      {record.onChain && <OnChainRecord data={record.onChain} />}
+
       <div className="flex items-start gap-2.5 text-xs text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
         <p>
@@ -161,5 +163,54 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
         )}
       </section>
     </div>
+  );
+}
+
+function Counter({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1.5">
+      <dt className="text-sm text-slate-600">{label}</dt>
+      <dd className="font-mono text-sm font-semibold text-slate-900 tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+/** The contract's own counters for this wallet: readable by anyone, no backend trust needed. */
+function OnChainRecord({ data }: { data: OnChainReputation }) {
+  return (
+    <section aria-labelledby="onchain-record" className="rounded-lg border border-slate-200 bg-white p-5 space-y-4">
+      <div className="flex items-start gap-2.5">
+        <Link2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="min-w-0">
+          <h2 id="onchain-record" className="text-sm font-semibold text-slate-900">
+            Recorded on the blockchain
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Kept by the escrow contract itself and tied to this wallet, so it moves with the wallet and anyone can check it.
+            Contract <span className="font-mono break-all">{data.contract}</span> · chain {data.chainId}
+          </p>
+        </div>
+      </div>
+      <div className="grid gap-6 sm:grid-cols-2">
+        <div>
+          <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500">As a developer</h3>
+          <dl className="mt-1 divide-y divide-slate-100">
+            <Counter label="Features delivered" value={data.developer.featuresDelivered} />
+            <Counter label="Features paid" value={data.developer.featuresPaid} />
+            <Counter label="Disputes won" value={data.developer.disputesWon} />
+            <Counter label="Disputes lost" value={data.developer.disputesLost} />
+          </dl>
+        </div>
+        <div>
+          <h3 className="text-xs font-medium uppercase tracking-wide text-slate-500">As a client</h3>
+          <dl className="mt-1 divide-y divide-slate-100">
+            <Counter label="Projects funded" value={data.client.projectsFunded} />
+            <Counter label="Features paid on time" value={data.client.featuresPaidOnTime} />
+            <Counter label="Disputes opened" value={data.client.disputesOpened} />
+            <Counter label="Disputes lost" value={data.client.disputesLost} />
+          </dl>
+        </div>
+      </div>
+    </section>
   );
 }

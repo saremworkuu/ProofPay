@@ -75,6 +75,22 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         ProjectState state;
     }
 
+    /// @notice Public developer record (SRS FR-8.1). Counters only, no project details.
+    struct DeveloperRecord {
+        uint64 featuresDelivered; // features whose agreed checks passed, or that a reviewer ruled delivered
+        uint64 featuresPaid;
+        uint64 disputesWon;
+        uint64 disputesLost;
+    }
+
+    /// @notice Public client record (SRS FR-8.2). Counters only, no project details.
+    struct ClientRecord {
+        uint64 projectsFunded;
+        uint64 featuresPaidOnTime; // approved by the client before the review window ended
+        uint64 disputesOpened;
+        uint64 disputesLost;
+    }
+
     address public attester;
     uint256 public nextProjectId = 1;
 
@@ -83,6 +99,9 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     mapping(uint256 => mapping(uint256 => Feature)) private _features;
     // Replay protection: projectId => featureId => nonce => used
     mapping(uint256 => mapping(uint256 => mapping(uint256 => bool))) public usedNonces;
+    // Reputation, keyed by wallet so it is portable across projects (SRS FR-8.4).
+    mapping(address => DeveloperRecord) private _developerRecords;
+    mapping(address => ClientRecord) private _clientRecords;
 
     // Errors
     error InvalidAddress();
@@ -160,6 +179,14 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         bool paidDeveloper
     );
     event ProjectCompleted(uint256 indexed projectId);
+    event ReputationUpdated(
+        address indexed account,
+        bool indexed asDeveloper,
+        uint64 counter1,
+        uint64 counter2,
+        uint64 counter3,
+        uint64 counter4
+    );
 
     constructor(
         address initialOwner,
@@ -319,6 +346,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         // Effects before external transfer
         p.state = ProjectState.Funded;
         emit ProjectFunded(projectId, p.budget);
+        _clientRecords[p.client].projectsFunded += 1;
+        _emitClientRecord(p.client);
 
         IERC20(p.token).safeTransferFrom(msg.sender, address(this), p.budget);
     }
@@ -374,6 +403,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (passed) {
             f.state = FeatureState.Passed;
             f.reviewWindowEndsAt = block.timestamp + p.reviewWindow;
+            _developerRecords[p.developer].featuresDelivered += 1;
+            _emitDeveloperRecord(p.developer);
         } else {
             f.state = FeatureState.SubmittedFailed;
             f.reviewWindowEndsAt = 0;
@@ -402,6 +433,11 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
 
         _markSettled(p, f, projectId, FeatureState.Paid);
         emit FeaturePaid(projectId, featureId, p.developer, f.price);
+        _recordPaid(p.developer);
+        if (block.timestamp < f.reviewWindowEndsAt) {
+            _clientRecords[p.client].featuresPaidOnTime += 1;
+            _emitClientRecord(p.client);
+        }
 
         IERC20(p.token).safeTransfer(p.developer, f.price);
     }
@@ -419,6 +455,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
 
         _markSettled(p, f, projectId, FeatureState.Paid);
         emit FeaturePaid(projectId, featureId, p.developer, f.price);
+        _recordPaid(p.developer);
 
         IERC20(p.token).safeTransfer(p.developer, f.price);
     }
@@ -471,6 +508,10 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         f.disputedCheckHash = checkIdHash;
 
         emit DisputeOpened(projectId, featureId, msg.sender, checkIdHash);
+        if (msg.sender == p.client) {
+            _clientRecords[p.client].disputesOpened += 1;
+            _emitClientRecord(p.client);
+        }
     }
 
     /// @notice Only the assigned reviewer can settle a dispute: pay developer or refund client.
@@ -485,15 +526,26 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         Feature storage f = _getFeature(p, projectId, featureId);
         if (f.state != FeatureState.Disputed) revert InvalidFeatureState(f.state);
 
+        DeveloperRecord storage dev = _developerRecords[p.developer];
         if (payDeveloper) {
             _markSettled(p, f, projectId, FeatureState.Paid);
             emit DisputeResolved(projectId, featureId, msg.sender, true);
             emit FeaturePaid(projectId, featureId, p.developer, f.price);
+            // A feature disputed after failing its checks never counted as delivered;
+            // the reviewer ruling for the developer makes it delivered now.
+            if (f.reviewWindowEndsAt == 0) dev.featuresDelivered += 1;
+            dev.featuresPaid += 1;
+            dev.disputesWon += 1;
+            _clientRecords[p.client].disputesLost += 1;
+            _emitDeveloperRecord(p.developer);
+            _emitClientRecord(p.client);
             IERC20(p.token).safeTransfer(p.developer, f.price);
         } else {
             _markSettled(p, f, projectId, FeatureState.Refunded);
             emit DisputeResolved(projectId, featureId, msg.sender, false);
             emit FeatureRefunded(projectId, featureId, p.client, f.price);
+            dev.disputesLost += 1;
+            _emitDeveloperRecord(p.developer);
             IERC20(p.token).safeTransfer(p.client, f.price);
         }
     }
@@ -509,6 +561,14 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     function getFeature(uint256 projectId, uint256 featureId) external view returns (Feature memory) {
         Project storage p = _getProject(projectId);
         return _getFeature(p, projectId, featureId);
+    }
+
+    function getDeveloperRecord(address account) external view returns (DeveloperRecord memory) {
+        return _developerRecords[account];
+    }
+
+    function getClientRecord(address account) external view returns (ClientRecord memory) {
+        return _clientRecords[account];
     }
 
     function domainSeparator() external view returns (bytes32) {
@@ -531,6 +591,23 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     ) internal view returns (Feature storage) {
         if (featureId >= p.featureCount) revert FeatureNotFound();
         return _features[projectId][featureId];
+    }
+
+    function _recordPaid(address developer) internal {
+        _developerRecords[developer].featuresPaid += 1;
+        _emitDeveloperRecord(developer);
+    }
+
+    /// @dev counters: featuresDelivered, featuresPaid, disputesWon, disputesLost
+    function _emitDeveloperRecord(address account) internal {
+        DeveloperRecord storage r = _developerRecords[account];
+        emit ReputationUpdated(account, true, r.featuresDelivered, r.featuresPaid, r.disputesWon, r.disputesLost);
+    }
+
+    /// @dev counters: projectsFunded, featuresPaidOnTime, disputesOpened, disputesLost
+    function _emitClientRecord(address account) internal {
+        ClientRecord storage r = _clientRecords[account];
+        emit ReputationUpdated(account, false, r.projectsFunded, r.featuresPaidOnTime, r.disputesOpened, r.disputesLost);
     }
 
     function _markSettled(

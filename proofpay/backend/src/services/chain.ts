@@ -19,6 +19,8 @@ export const ESCROW_ABI = [
   'function usedNonces(uint256 projectId, uint256 featureId, uint256 nonce) view returns (bool)',
   'function getProject(uint256 projectId) view returns (tuple(address client, address developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount, uint256 settledCount, bool clientAccepted, bool developerAccepted, uint8 state))',
   'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
+  'function getDeveloperRecord(address account) view returns (tuple(uint64 featuresDelivered, uint64 featuresPaid, uint64 disputesWon, uint64 disputesLost))',
+  'function getClientRecord(address account) view returns (tuple(uint64 projectsFunded, uint64 featuresPaidOnTime, uint64 disputesOpened, uint64 disputesLost))',
   'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
 ] as const;
 
@@ -124,6 +126,35 @@ export async function readChainFeature(
     latestCommitHash: f.latestCommitHash,
     reviewWindowEndsAt: f.reviewWindowEndsAt,
     state: CHAIN_FEATURE_STATES[Number(f.state)],
+  };
+}
+
+/** Reputation counters the contract keeps per wallet (SRS FR-8.1, FR-8.2). */
+export interface ChainReputation {
+  contract: string;
+  chainId: number;
+  developer: { featuresDelivered: number; featuresPaid: number; disputesWon: number; disputesLost: number };
+  client: { projectsFunded: number; featuresPaidOnTime: number; disputesOpened: number; disputesLost: number };
+}
+
+export async function readChainReputation(wallet: string): Promise<ChainReputation> {
+  const escrow = getEscrowReadContract();
+  const [d, c] = await Promise.all([escrow.getDeveloperRecord(wallet), escrow.getClientRecord(wallet)]);
+  return {
+    contract: escrowAddress() as string,
+    chainId: Number(process.env.CHAIN_ID ?? 11155111),
+    developer: {
+      featuresDelivered: Number(d.featuresDelivered),
+      featuresPaid: Number(d.featuresPaid),
+      disputesWon: Number(d.disputesWon),
+      disputesLost: Number(d.disputesLost),
+    },
+    client: {
+      projectsFunded: Number(c.projectsFunded),
+      featuresPaidOnTime: Number(c.featuresPaidOnTime),
+      disputesOpened: Number(c.disputesOpened),
+      disputesLost: Number(c.disputesLost),
+    },
   };
 }
 

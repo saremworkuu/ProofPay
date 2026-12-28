@@ -270,6 +270,11 @@ async function main() {
   say('Client gets test tokens and funds the full 300');
   await tx(tokenAs('client').mint(addr.client, units(300)));
   await tx(tokenAs('client').approve(ESCROW, units(300)));
+  // On-chain reputation before any money moves; checked as a difference so reruns still pass.
+  const repBefore = {
+    dev: (await api(null, 'GET', `/api/records/${addr.developer}`)).onChain,
+    client: (await api(null, 'GET', `/api/records/${addr.client}`)).onChain,
+  };
   const fundTx = await tx(escrowAs('client').fundProject(BigInt(onChainId)));
   const { project: funded } = await api('client', 'POST', `/api/projects/${pid}/fund`, {
     fundingTxHash: fundTx, lockedAmount: '300', onChainProjectId: onChainId,
@@ -343,6 +348,20 @@ async function main() {
   const clientRecord = await api(null, 'GET', `/api/records/${addr.client}`);
   ok(clientRecord.summary.disputesLost >= 1, 'client record shows the lost dispute');
   ok(!JSON.stringify(record).includes('Northwind'), 'FR-8.3: public record has no private project details');
+
+  // FR-8.1 / FR-8.2: the contract's own counters, served by the backend straight from the chain.
+  const delta = (after: Record<string, number>, before: Record<string, number>) =>
+    Object.fromEntries(Object.keys(after).map((k) => [k, after[k] - before[k]]));
+  const devDelta = delta(record.onChain.developer, repBefore.dev.developer);
+  const clientDelta = delta(clientRecord.onChain.client, repBefore.client.client);
+  ok(
+    JSON.stringify(devDelta) === JSON.stringify({ featuresDelivered: 3, featuresPaid: 3, disputesWon: 1, disputesLost: 0 }),
+    `FR-8.1: contract recorded the developer's 3 delivered, 3 paid, 1 dispute won (${JSON.stringify(devDelta)})`
+  );
+  ok(
+    JSON.stringify(clientDelta) === JSON.stringify({ projectsFunded: 1, featuresPaidOnTime: 2, disputesOpened: 1, disputesLost: 1 }),
+    `FR-8.2: contract recorded the client's 1 funded, 2 paid on time, 1 dispute opened and lost (${JSON.stringify(clientDelta)})`
+  );
 
   console.log('\nEND-TO-END STORY PASSED');
 }
