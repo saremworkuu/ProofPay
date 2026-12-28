@@ -39,7 +39,12 @@ function ShellInner({ children }: { children: React.ReactNode }) {
       <Header />
       {/* Demo role switcher: mock mode only (real accounts need real wallet signatures) */}
       {!IS_BACKEND && pathname !== '/' && <RoleToolbar onChanged={triggerRefresh} />}
-      <main className="flex-1">{children}</main>
+      <main className="flex-1">
+        {/* Each page fades up when you arrive on it */}
+        <div key={pathname} className="animate-enter">
+          {children}
+        </div>
+      </main>
       <Footer />
     </div>
   );

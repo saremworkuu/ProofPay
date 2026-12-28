@@ -95,13 +95,19 @@ export function NotificationBell() {
         aria-expanded={open}
         aria-controls="notification-panel"
         aria-label={unread > 0 ? t('bell.unread', { n: unread }) : t('bell.title')}
-        className="relative inline-flex items-center justify-center rounded-md border border-slate-300 p-2 text-slate-700 hover:bg-slate-50 min-h-[40px] min-w-[40px] cursor-pointer"
+        className={`group relative inline-flex items-center justify-center rounded-lg border p-2 text-slate-700 min-h-[40px] min-w-[40px] cursor-pointer ${
+          open ? 'border-slate-400 bg-slate-100' : 'border-slate-300 hover:bg-slate-50'
+        }`}
       >
-        <Bell className="w-5 h-5" aria-hidden="true" />
+        <Bell
+          className="w-5 h-5 origin-top transition-transform group-hover:rotate-12"
+          aria-hidden="true"
+        />
         {unread > 0 && (
           <span
             aria-hidden="true"
-            className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 rounded-full bg-red-600 px-1 text-[11px] font-semibold leading-5 text-white text-center tabular-nums"
+            key={unread}
+            className="animate-pop absolute -top-1.5 -right-1.5 min-w-[20px] h-5 rounded-full bg-red-600 px-1 text-[11px] font-semibold leading-5 text-white text-center tabular-nums ring-2 ring-white"
           >
             {unread > 99 ? '99+' : unread}
           </span>
@@ -113,7 +119,7 @@ export function NotificationBell() {
           id="notification-panel"
           role="region"
           aria-label="Notifications"
-          className="absolute right-0 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-slate-200 bg-white shadow-lg z-50"
+          className="animate-pop origin-top-right absolute right-0 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-xl border border-slate-200 bg-white shadow-xl shadow-slate-900/10 z-50 overflow-hidden"
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
             <h2 className="text-sm font-semibold text-slate-900">{t('bell.title')}</h2>
@@ -132,7 +138,7 @@ export function NotificationBell() {
               {t('bell.empty')}
             </p>
           ) : (
-            <ul className="max-h-[26rem] overflow-y-auto divide-y divide-slate-100">
+            <ul className="stagger max-h-[26rem] overflow-y-auto divide-y divide-slate-100">
               {items.map((n) => (
                 <li key={n.id}>
                   <button

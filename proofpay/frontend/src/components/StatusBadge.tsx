@@ -71,6 +71,24 @@ const STATUS_MAP: Record<AnyStatus, StyleConfig> = {
   },
 };
 
+/** Soft background + ring for each text color. */
+const TINT: Record<string, string> = {
+  'text-slate-600': 'bg-slate-50 ring-slate-200',
+  'text-slate-700': 'bg-slate-50 ring-slate-200',
+  'text-blue-700': 'bg-blue-50 ring-blue-200',
+  'text-emerald-700': 'bg-emerald-50 ring-emerald-200',
+  'text-amber-700': 'bg-amber-50 ring-amber-200',
+  'text-red-700': 'bg-red-50 ring-red-200',
+};
+
+/** States where something is in motion get a pulsing dot. */
+const LIVE_STATES = new Set<AnyStatus>([
+  ProjectState.Active,
+  FeatureState.Passed,
+  FeatureState.Disputed,
+  DisputeStatus.Open,
+]);
+
 function StatusIcon({ type }: { type: StyleConfig['icon'] }) {
   const cls = 'w-3.5 h-3.5 shrink-0';
   switch (type) {
@@ -103,11 +121,12 @@ export function StatusBadge({
     label: String(status),
     icon: 'clock',
   };
+  const live = LIVE_STATES.has(status);
   return (
     <span
-      className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${cfg.text} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ring-1 ring-inset ${cfg.text} ${TINT[cfg.text] ?? 'bg-slate-50 ring-slate-200'} ${className}`}
     >
-      <StatusIcon type={cfg.icon} />
+      {live ? <span className="live-dot" aria-hidden="true" /> : <StatusIcon type={cfg.icon} />}
       <span>{cfg.label}</span>
     </span>
   );

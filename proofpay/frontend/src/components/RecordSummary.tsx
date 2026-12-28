@@ -5,6 +5,7 @@ import { formatTokenAmount, shortenTxHash } from '../lib/contract';
 import { OnChainReputation, ReviewerHistory, WalletRecordSummary } from '../lib/types';
 import { shortenWallet } from '../lib/wallet';
 import { StatusBadge } from './StatusBadge';
+import { CountUp } from './ui/CountUp';
 
 export function RecordSummary({ record }: { record: WalletRecordSummary }) {
   return (
@@ -75,17 +76,17 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
         </div>
       </div>
 
-      <dl className="grid grid-cols-2 sm:grid-cols-4 border-y border-slate-200 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-white">
+      <dl className="stagger grid grid-cols-2 sm:grid-cols-4 rounded-xl border border-slate-200 overflow-hidden divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-white [&>div]:transition-colors [&>div:hover]:bg-slate-50">
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Value settled</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {formatTokenAmount(record.totalValueSettled, record.tokenSymbol)}
+            <CountUp value={record.totalValueSettled} format={(n) => formatTokenAmount(Math.round(n * 100) / 100, record.tokenSymbol)} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Features paid</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {record.featuresPaid}
+            <CountUp value={record.featuresPaid} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -93,7 +94,7 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
             Refunded / reclaimed
           </dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {record.featuresRefunded + record.featuresReclaimed}
+            <CountUp value={record.featuresRefunded + record.featuresReclaimed} />
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -262,7 +263,7 @@ function EndedEarly({ items }: { items: NonNullable<WalletRecordSummary['endedEa
           </thead>
           <tbody className="divide-y divide-slate-100">
             {items.map((e) => (
-              <tr key={`${e.reference}-${e.endedAt}`}>
+              <tr key={`${e.reference}-${e.endedAt}`} className="hover:bg-slate-50/80 transition-colors">
                 <td className="px-4 py-2.5 font-mono text-xs text-slate-800">{e.reference}</td>
                 <td className="px-4 py-2.5 capitalize text-slate-700">{e.role}</td>
                 <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
@@ -296,7 +297,7 @@ function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
           Outcomes and timing only. Disputed checks, reasons and evidence stay private.
         </span>
       </div>
-      <dl className="grid grid-cols-2 sm:grid-cols-5 border-y border-slate-200 divide-x divide-slate-200 bg-white">
+      <dl className="stagger grid grid-cols-2 sm:grid-cols-5 rounded-xl border border-slate-200 overflow-hidden divide-x divide-slate-200 bg-white [&>div]:transition-colors [&>div:hover]:bg-slate-50">
         {[
           ['Decisions', s.decided],
           ['Paid developer', s.paidDeveloper],
@@ -333,7 +334,7 @@ function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {data.decisions.map((d, i) => (
-                <tr key={`${d.reference}-${i}`}>
+                <tr key={`${d.reference}-${i}`} className="hover:bg-slate-50/80 transition-colors">
                   <td className="py-3 px-4 font-mono text-xs text-slate-900 whitespace-nowrap">{d.reference}</td>
                   <td className="py-3 px-4 text-slate-700">{OUTCOME_LABEL[d.outcome]}</td>
                   <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">

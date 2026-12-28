@@ -1,7 +1,7 @@
 'use client';
 
 import { Menu, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DEMO_WALLETS } from '../lib/api';
 import { IS_BACKEND } from '../lib/config';
 import { useAuth } from '../lib/auth-context';
@@ -16,6 +16,16 @@ export function Header() {
   const { session } = useAuth();
   const { t } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 4);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => setMobileOpen(false), [pathname]);
 
   const navItems = [
     { href: '/projects', label: t('nav.projects') },
@@ -39,29 +49,40 @@ export function Header() {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+    <header
+      className={`sticky top-0 z-40 border-b bg-white/80 backdrop-blur-md transition-shadow duration-300 ${
+        scrolled ? 'border-slate-200 shadow-[0_4px_20px_-12px_rgb(15_23_42/0.25)]' : 'border-slate-200/70'
+      }`}
+    >
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 sm:px-6 h-16">
         {/* Zone 1: Single text element wordmark */}
         <Link
           href="/"
-          className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="group inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
         >
+          <span
+            aria-hidden="true"
+            className="grid h-7 w-7 place-items-center rounded-lg bg-slate-900 text-white text-sm transition-transform duration-300 group-hover:rotate-[-8deg] group-hover:scale-105"
+          >
+            ✓
+          </span>
           ProofPay
         </Link>
 
         {/* Zone 2: 5 concise single-line nav links */}
         <nav
           aria-label="Primary"
-          className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
+          className="hidden md:flex items-center gap-1 rounded-full bg-slate-100/80 p-1 text-sm font-medium text-slate-600"
         >
           {navItems.map((item) => (
             <Link
               key={item.href}
               href={item.href}
-              className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
+              aria-current={isActive(item) ? 'page' : undefined}
+              className={`whitespace-nowrap shrink-0 rounded-full px-4 py-1.5 ${
                 isActive(item)
-                  ? 'text-slate-900 border-blue-700'
-                  : 'border-transparent hover:text-slate-900 hover:border-slate-300'
+                  ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
+                  : 'hover:text-slate-900 hover:bg-white/60'
               }`}
             >
               {item.label}
@@ -91,7 +112,7 @@ export function Header() {
       </div>
 
       {mobileOpen && (
-        <div className="md:hidden border-t border-slate-200 bg-white px-4 pb-5 pt-3">
+        <div className="md:hidden animate-enter border-t border-slate-200 bg-white px-4 pb-5 pt-3">
           <nav aria-label="Mobile" className="flex flex-col divide-y divide-slate-100">
             {navItems.map((item) => (
               <Link
