@@ -1,7 +1,0 @@
-{
-  "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "nextjs",
-  "installCommand": "cd proofpay/frontend && npm install",
-  "buildCommand": "cd proofpay/frontend && npm run build",
-  "outputDirectory": "proofpay/frontend/.next"
-}
