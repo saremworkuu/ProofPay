@@ -10,6 +10,7 @@ All source code lives inside [`proofpay/`](./proofpay/):
 - `proofpay/backend/` — Node.js, Express, TypeScript, Prisma, PostgreSQL (wallet sign-in, RBAC, REST API, EIP-712 attester signer)
 - `proofpay/contracts/` — Solidity, Hardhat, OpenZeppelin (`ProofPayEscrow.sol`, `MockERC20.sol`, deploy script, 16 unit tests)
 - `proofpay/test-runner/` — GitHub Actions automated test runner workflow and scripts
+- `proofpay/e2e/` — One-command end-to-end run of the whole stack (`npm run e2e`) and the demo script
 - `proofpay/docs/` — Specification documents (`SRS.pdf`), architecture notes, and deployment records
 
 The root `package.json` delegates `dev`, `build`, `preview`, and `lint` directly to `proofpay/frontend` so the workspace preview stays wired to port `3000`.

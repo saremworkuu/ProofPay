@@ -1,0 +1,18 @@
+{
+  "name": "proofpay-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end run of the ProofPay stack: local chain, Postgres (PGlite), backend, test runner.",
+  "scripts": {
+    "db": "tsx db.ts",
+    "story": "tsx story.ts",
+    "e2e": "tsx run-all.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-socket": "^0.3.5",
+    "ethers": "^6.13.0",
+    "tsx": "^4.19.0"
+  }
+}

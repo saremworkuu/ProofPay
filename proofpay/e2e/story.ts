@@ -1,0 +1,353 @@
+/**
+ * ProofPay end-to-end story (SRS Appendix A: online shop, 300 test tokens).
+ *
+ * Drives the REAL stack: backend API + Postgres, ProofPayEscrow on a local
+ * chain, and the real test-runner scripts against a real git repo. Each
+ * person acts with their own wallet, exactly as the web app would.
+ *
+ *   Login (80)        passes  -> client approves            -> developer paid
+ *   Product list (100) passes -> client disputes one check -> reviewer pays developer
+ *   Checkout (120)    fails "Cart total is correct" -> stays locked -> fix passes -> approved
+ *
+ * Needs (see README.md): hardhat node + deploy, `tsx db.ts`, backend running
+ * with chain env. Configure with env vars below; defaults match the README.
+ */
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { ethers } from 'ethers';
+
+const API = process.env.API_URL ?? 'http://127.0.0.1:4000';
+const RPC = process.env.RPC_URL ?? 'http://127.0.0.1:8545';
+const ESCROW = process.env.ESCROW_CONTRACT_ADDRESS ?? '';
+const TOKEN = process.env.TOKEN_ADDRESS ?? '';
+const RUNNER_SECRET = process.env.TEST_RUNNER_SECRET ?? 'e2e-runner-secret';
+const REPO_URL = 'https://github.com/northwind-demo/online-shop';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RUNNER = path.resolve(HERE, '../test-runner');
+// Run tsx's CLI through node directly: no shell, so arguments are never re-parsed.
+const TSX_CLI = path.join(RUNNER, 'node_modules/tsx/dist/cli.mjs');
+
+// Hardhat's well-known dev keys (valueless, local chain only).
+const KEYS = {
+  admin: '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80', // deployer: owner + attester
+  client: '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
+  developer: '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a',
+  reviewer: '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a',
+};
+
+const ESCROW_ABI = [
+  'function createProject(address developer, address reviewer, address token, uint256 budget, uint256 reviewWindowSeconds, tuple(uint256 price, uint256 deadline, bytes32 specHash)[] featureInputs) returns (uint256)',
+  'function acceptProject(uint256 projectId)',
+  'function fundProject(uint256 projectId)',
+  'function approveAndRelease(uint256 projectId, uint256 featureId)',
+  'function openDispute(uint256 projectId, uint256 featureId, bytes32 checkIdHash)',
+  'function resolveDispute(uint256 projectId, uint256 featureId, bool payDeveloper)',
+  'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
+  'event ProjectCreated(uint256 indexed projectId, address indexed client, address indexed developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount)',
+];
+const TOKEN_ABI = [
+  'function mint(address to, uint256 amount)',
+  'function approve(address spender, uint256 amount) returns (bool)',
+  'function balanceOf(address owner) view returns (uint256)',
+];
+const FEATURE_STATES = ['Pending', 'SubmittedFailed', 'Passed', 'Disputed', 'Paid', 'Refunded', 'Reclaimed'];
+
+let step = 0;
+const say = (msg: string) => console.log(`\n${++step}. ${msg}`);
+const ok = (cond: unknown, msg: string) => {
+  if (!cond) throw new Error(`FAILED: ${msg}`);
+  console.log(`   ok - ${msg}`);
+};
+
+// ---------------------------------------------------------------------------
+
+const provider = new ethers.JsonRpcProvider(RPC, undefined, { cacheTimeout: -1 });
+const wallets = Object.fromEntries(
+  Object.entries(KEYS).map(([k, key]) => [k, new ethers.NonceManager(new ethers.Wallet(key, provider))])
+) as Record<keyof typeof KEYS, ethers.NonceManager>;
+const addr = Object.fromEntries(
+  Object.entries(KEYS).map(([k, key]) => [k, new ethers.Wallet(key).address])
+) as Record<keyof typeof KEYS, string>;
+
+const escrowAs = (who: keyof typeof KEYS) => new ethers.Contract(ESCROW, ESCROW_ABI, wallets[who]);
+const tokenAs = (who: keyof typeof KEYS) => new ethers.Contract(TOKEN, TOKEN_ABI, wallets[who]);
+const units = (n: number) => ethers.parseUnits(String(n), 6);
+
+async function tx(p: Promise<ethers.ContractTransactionResponse>): Promise<string> {
+  const t = await p;
+  await t.wait();
+  return t.hash;
+}
+
+const tokens: Partial<Record<keyof typeof KEYS, string>> = {};
+
+async function api<T = any>(who: keyof typeof KEYS | null, method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API}${url}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...(who && tokens[who] ? { authorization: `Bearer ${tokens[who]}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok) throw new Error(`${method} ${url} -> ${res.status}: ${data.error ?? 'error'}`);
+  return data as T;
+}
+
+async function signIn(who: keyof typeof KEYS) {
+  const wallet = new ethers.Wallet(KEYS[who]);
+  const challenge = await api(null, 'GET', `/api/auth/nonce?wallet=${wallet.address}`);
+  const signature = await wallet.signMessage(challenge.message);
+  const res = await api(null, 'POST', '/api/auth/verify', { wallet: wallet.address, nonce: challenge.nonce, signature });
+  tokens[who] = res.token;
+  return res.user;
+}
+
+// ---------------------------------------------------------------------------
+// The developer's repository: a tiny shop with plain-node tests.
+
+function git(dir: string, ...args: string[]) {
+  const r = spawnSync('git', ['-c', 'user.email=dev@example.test', '-c', 'user.name=Developer', ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function write(dir: string, file: string, content: string) {
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, file), content);
+}
+
+function makeShopRepo(): { dir: string; buggyCommit: string; fixedCommit: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proofpay-shop-'));
+  git(dir, 'init', '-q');
+  const assert = "const assert = require('assert');\n";
+  write(dir, 'src/auth.js', `const users = new Map();
+exports.register = (email, pw) => { if (users.has(email)) return false; users.set(email, pw); return true; };
+exports.login = (email, pw) => users.get(email) === pw;
+`);
+  write(dir, 'tests/register.test.js', `${assert}const a = require('../src/auth');\nassert.ok(a.register('maya@shop.test', 's3cret'));\nconsole.log('register ok');\n`);
+  write(dir, 'tests/login.test.js', `${assert}const a = require('../src/auth');\na.register('dan@shop.test', 'pw');\nassert.ok(a.login('dan@shop.test', 'pw'));\nconsole.log('login ok');\n`);
+  write(dir, 'tests/wrong-password.test.js', `${assert}const a = require('../src/auth');\na.register('eve@shop.test', 'right');\nassert.ok(!a.login('eve@shop.test', 'wrong'));\nconsole.log('wrong password refused');\n`);
+  write(dir, 'src/products.js', `const all = [{ name: 'Coffee mug' }, { name: 'Tea pot' }, { name: 'Coffee beans' }];
+exports.list = () => all;
+exports.search = (q) => all.filter((p) => p.name.toLowerCase().includes(q.toLowerCase()));
+`);
+  write(dir, 'tests/products.test.js', `${assert}const p = require('../src/products');\nassert.strictEqual(p.list().length, 3);\nconsole.log('all products shown');\n`);
+  write(dir, 'tests/search.test.js', `${assert}const p = require('../src/products');\nassert.deepStrictEqual(p.search('coffee').map((x) => x.name), ['Coffee mug', 'Coffee beans']);\nconsole.log('search ok');\n`);
+  // Checkout with a bug: forgets quantity.
+  write(dir, 'src/checkout.js', `const orders = [];
+exports.total = (cart) => cart.reduce((s, i) => s + i.price, 0);
+exports.placeOrder = (cart) => { orders.push({ cart, total: exports.total(cart) }); return orders.length; };
+exports.orders = () => orders;
+`);
+  write(dir, 'tests/cart-total.test.js', `${assert}const c = require('../src/checkout');\nassert.strictEqual(c.total([{ price: 5, qty: 2 }, { price: 3, qty: 1 }]), 13);\nconsole.log('cart total ok');\n`);
+  write(dir, 'tests/order-saved.test.js', `${assert}const c = require('../src/checkout');\nc.placeOrder([{ price: 5, qty: 1 }]);\nassert.strictEqual(c.orders().length, 1);\nconsole.log('order saved');\n`);
+  git(dir, 'add', '.');
+  git(dir, 'commit', '-qm', 'Shop: auth, products, checkout');
+  const buggyCommit = git(dir, 'rev-parse', 'HEAD');
+  write(dir, 'src/checkout.js', fs.readFileSync(path.join(dir, 'src/checkout.js'), 'utf8').replace('s + i.price', 's + i.price * (i.qty ?? 1)'));
+  git(dir, 'commit', '-qam', 'Fix cart total: include quantity');
+  return { dir, buggyCommit, fixedCommit: git(dir, 'rev-parse', 'HEAD') };
+}
+
+// ---------------------------------------------------------------------------
+// What the GitHub workflow does, run locally: verify -> checkout -> run -> report -> send.
+
+let runId = Math.floor(Date.now() / 1000);
+function runRunner(projectId: string, featureId: string, repoDir: string, commit: string): void {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'proofpay-run-'));
+  const target = path.join(work, 'target');
+  spawnSync('git', ['clone', '-q', repoDir, target]);
+  git(target, '-c', 'advice.detachedHead=false', 'checkout', '-q', commit);
+  const env = {
+    ...process.env,
+    PROOFPAY_API_URL: API,
+    TEST_RUNNER_SECRET: RUNNER_SECRET,
+    GITHUB_RUN_ID: String(++runId),
+    GITHUB_RUN_ATTEMPT: '1',
+  };
+  const run = (script: string, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [TSX_CLI, path.join(RUNNER, 'scripts', script), ...args], {
+      cwd: work,
+      env,
+      encoding: 'utf8',
+    });
+    if (r.status !== 0) throw new Error(`${script} failed:\n${r.stdout}\n${r.stderr}`);
+    return r.stdout;
+  };
+  run('verify-tests.ts', '--project', projectId, '--feature', featureId, '--repo', REPO_URL, '--commit', commit);
+  const out = run('run-checks.ts', '--target', 'target', '--sandbox', 'none', '--install', 'none');
+  for (const line of out.split('\n').filter((l) => /^(PASS|FAIL) /.test(l))) console.log(`     runner: ${line}`);
+  run('build-report.ts', '--resolved-commit', commit);
+  run('send-result.ts');
+}
+
+// ---------------------------------------------------------------------------
+
+async function chainFeatureState(onChainId: string, index: number): Promise<string> {
+  const f = await new ethers.Contract(ESCROW, ESCROW_ABI, provider).getFeature(BigInt(onChainId), BigInt(index));
+  return FEATURE_STATES[Number(f.state)];
+}
+
+async function main() {
+  if (!ESCROW || !TOKEN) throw new Error('Set ESCROW_CONTRACT_ADDRESS and TOKEN_ADDRESS (from scripts/deploy.ts).');
+  const repo = makeShopRepo();
+  // Balances are checked relative to the start, so the story can rerun on the same chain.
+  const devStart: bigint = await tokenAs('client').balanceOf(addr.developer);
+  const escrowStart: bigint = await tokenAs('client').balanceOf(ESCROW);
+
+  say('Everyone signs in with their wallet (signed login message, no password)');
+  const adminUser = await signIn('admin');
+  ok(adminUser.role === 'admin', 'deployer wallet is admin via ADMIN_WALLETS');
+  await signIn('client');
+  await signIn('developer');
+  await api('client', 'PUT', '/api/users/me', { role: 'client', displayName: 'Maya (Northwind Goods)', bio: 'Small online shop' });
+  await api('developer', 'PUT', '/api/users/me', { role: 'developer', displayName: 'Daniel Ortiz', skills: ['Node.js', 'Testing'] });
+  ok(true, 'client and developer onboarded');
+
+  say('Admin approves the reviewer (on-chain approval was done by the deploy script)');
+  await api('admin', 'POST', '/api/users/reviewers', { wallet: addr.reviewer, displayName: 'Elena Novak', specialty: 'Web QA' });
+  await signIn('reviewer');
+  ok(true, 'reviewer approved and signed in');
+
+  say('Client creates the project: 3 features, prices, deadlines and agreed checks');
+  const deadline = new Date(Date.now() + 10 * 86_400_000).toISOString();
+  const feature = (title: string, price: number, checks: Array<[string, string]>) => ({
+    title,
+    description: `${title} for the Northwind online shop`,
+    price: String(price),
+    deadline,
+    checks: checks.map(([name, file]) => ({ name, description: name, command: `node tests/${file}` })),
+  });
+  const { project: created } = await api('client', 'POST', '/api/projects', {
+    title: 'Online shop for a small business',
+    summary: 'Sign-up, product list and checkout, paid one feature at a time.',
+    repoUrl: REPO_URL,
+    developerWallet: addr.developer,
+    reviewerWallet: addr.reviewer,
+    reviewWindowDays: 5,
+    budget: '300',
+    features: [
+      feature('User sign-up and login', 80, [['Register works', 'register.test.js'], ['Login works', 'login.test.js'], ['Wrong password is refused', 'wrong-password.test.js']]),
+      feature('Product list page', 100, [['Shows all products', 'products.test.js'], ['Search returns matching items', 'search.test.js']]),
+      feature('Checkout page', 120, [['Cart total is correct', 'cart-total.test.js'], ['Order is saved', 'order-saved.test.js']]),
+    ],
+  });
+  const pid: string = created.id;
+  ok(created.state === 'Draft' && created.features.length === 3, `project ${pid} created as Draft`);
+
+  say('Developer accepts; the agreement locks');
+  const { project: agreed } = await api('developer', 'POST', `/api/projects/${pid}/accept`);
+  ok(agreed.state === 'Agreed', 'both sides accepted -> Agreed (terms immutable)');
+  await api('client', 'PUT', `/api/projects/${pid}/features`, { budget: '300', features: [] }).then(
+    () => { throw new Error('locked agreement was editable'); },
+    (err: Error) => ok(/409/.test(err.message), 'editing the locked agreement is refused')
+  );
+
+  say('Client registers the agreement on-chain; developer confirms on-chain');
+  const fs3 = agreed.features as Array<{ id: string; price: string; deadline: string; specHash: string; order: number }>;
+  const createTx = await escrowAs('client').createProject(
+    addr.developer, addr.reviewer, TOKEN, units(300), 5n * 86_400n,
+    fs3.map((f) => ({ price: units(Number(f.price)), deadline: BigInt(Math.floor(new Date(f.deadline).getTime() / 1000)), specHash: f.specHash }))
+  );
+  const receipt = await createTx.wait();
+  const iface = new ethers.Interface(ESCROW_ABI);
+  const onChainId = receipt!.logs.map((l: ethers.Log) => { try { return iface.parseLog(l); } catch { return null; } })
+    .find((l: ethers.LogDescription | null) => l?.name === 'ProjectCreated')!.args.projectId.toString();
+  await api('client', 'POST', `/api/projects/${pid}/link-chain`, { onChainProjectId: onChainId, txHash: createTx.hash });
+  ok(true, `backend verified on-chain agreement #${onChainId} matches the locked terms`);
+  await tx(escrowAs('developer').acceptProject(BigInt(onChainId)));
+  ok(true, 'developer confirmed on-chain');
+
+  say('Client gets test tokens and funds the full 300');
+  await tx(tokenAs('client').mint(addr.client, units(300)));
+  await tx(tokenAs('client').approve(ESCROW, units(300)));
+  const fundTx = await tx(escrowAs('client').fundProject(BigInt(onChainId)));
+  const { project: funded } = await api('client', 'POST', `/api/projects/${pid}/fund`, {
+    fundingTxHash: fundTx, lockedAmount: '300', onChainProjectId: onChainId,
+  });
+  const escrowBal = await tokenAs('client').balanceOf(ESCROW);
+  ok(funded.state === 'Funded' && escrowBal - escrowStart === units(300), 'AT-1: contract holds exactly 300; project Funded');
+
+  const [login, products, checkout] = fs3.map((f) => f.id);
+
+  say('Login feature: developer submits, runner tests it, client approves');
+  const sub = await api('developer', 'POST', `/api/projects/${pid}/features/${login}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
+  ok(sub.testRun?.dispatched === false, 'submission saved (GitHub dispatch not configured locally, so we run the runner here)');
+  runRunner(pid, login, repo.dir, repo.fixedCommit);
+  ok((await chainFeatureState(onChainId, 0)) === 'Passed', 'AT-2: all checks passed; result relayed on-chain -> Passed, review window open');
+  const approveTx = await tx(escrowAs('client').approveAndRelease(BigInt(onChainId), 0n));
+  await api('client', 'POST', `/api/projects/${pid}/features/${login}/release`, { txHash: approveTx });
+  ok((await tokenAs('client').balanceOf(addr.developer)) - devStart === units(80), 'AT-4: developer received exactly 80');
+
+  say('Checkout feature: first commit fails a check and stays locked');
+  await api('developer', 'POST', `/api/projects/${pid}/features/${checkout}/submit`, { repoUrl: REPO_URL, commitHash: repo.buggyCommit });
+  runRunner(pid, checkout, repo.dir, repo.buggyCommit);
+  const { project: afterFail } = await api('client', 'GET', `/api/projects/${pid}`);
+  const failedReport = afterFail.features[2].reports[0];
+  const failedCheck = failedReport.checksJson.checks.find((c: { passed: boolean }) => !c.passed);
+  ok(
+    (await chainFeatureState(onChainId, 2)) === 'SubmittedFailed' && failedCheck?.name === 'Cart total is correct',
+    'AT-3: "Cart total is correct" failed; 120 stays locked; both sides see the same report'
+  );
+  // staticCall: simulate only, so the expected revert does not consume a wallet nonce.
+  await escrowAs('client').approveAndRelease.staticCall(BigInt(onChainId), 2n).then(
+    () => { throw new Error('failed feature was payable'); },
+    () => ok(true, 'client cannot pay out a failed feature')
+  );
+
+  say('Developer fixes it and resubmits; client approves');
+  await api('developer', 'POST', `/api/projects/${pid}/features/${checkout}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
+  runRunner(pid, checkout, repo.dir, repo.fixedCommit);
+  ok((await chainFeatureState(onChainId, 2)) === 'Passed', 'fixed commit passes');
+  const approve2 = await tx(escrowAs('client').approveAndRelease(BigInt(onChainId), 2n));
+  await api('client', 'POST', `/api/projects/${pid}/features/${checkout}/release`, { txHash: approve2 });
+  ok((await tokenAs('client').balanceOf(addr.developer)) - devStart === units(200), 'developer now has 200');
+
+  say('Product list: passes, but the client disputes one named check');
+  await api('developer', 'POST', `/api/projects/${pid}/features/${products}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
+  runRunner(pid, products, repo.dir, repo.fixedCommit);
+  const checkName = 'Search returns matching items';
+  const disputeTx = await tx(escrowAs('client').openDispute(BigInt(onChainId), 1n, ethers.id(checkName)));
+  const { dispute } = await api('client', 'POST', '/api/disputes', {
+    projectId: pid, featureId: products, checkName, reason: 'Search should also match product descriptions.', txHash: disputeTx,
+  });
+  ok((await chainFeatureState(onChainId, 1)) === 'Disputed', 'AT-6: only this feature is frozen');
+
+  say('Reviewer rules: the named check was met as agreed, so pay the developer');
+  const { disputes } = await api('reviewer', 'GET', '/api/disputes');
+  ok(disputes.some((d: { id: string }) => d.id === dispute.id), 'dispute is in the reviewer queue');
+  const resolveTx = await tx(escrowAs('reviewer').resolveDispute(BigInt(onChainId), 1n, true));
+  await api('reviewer', 'POST', `/api/disputes/${dispute.id}/resolve`, {
+    decision: 'pay_developer', resolutionNote: 'The agreed check only covers names; descriptions would be a new feature.', txHash: resolveTx,
+  });
+  ok((await tokenAs('client').balanceOf(addr.developer)) - devStart === units(300), 'developer has all 300');
+
+  say('Everything settled; public records reflect it');
+  const { project: done } = await api('client', 'GET', `/api/projects/${pid}`);
+  ok(done.state === 'Completed', 'project Completed');
+  ok((await tokenAs('client').balanceOf(ESCROW)) === escrowStart, 'escrow back to its starting balance: every token accounted for');
+  const record = await api(null, 'GET', `/api/records/${addr.developer}`);
+  ok(
+    record.summary.paidCount >= 3 && record.summary.disputesWon >= 1 && record.summary.projectsCompleted >= 1,
+    `developer record: 3 paid, 1 dispute won, 1 project completed (on-time ${record.summary.onTimeRate}%)`
+  );
+  const clientRecord = await api(null, 'GET', `/api/records/${addr.client}`);
+  ok(clientRecord.summary.disputesLost >= 1, 'client record shows the lost dispute');
+  ok(!JSON.stringify(record).includes('Northwind'), 'FR-8.3: public record has no private project details');
+
+  console.log('\nEND-TO-END STORY PASSED');
+}
+
+main().catch((err) => {
+  console.error(`\n${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});
