@@ -7,6 +7,8 @@ import { projectsRouter } from './routes/projects';
 import { featuresRouter } from './routes/features';
 import { disputesRouter } from './routes/disputes';
 import { recordsRouter } from './routes/records';
+import { notificationsRouter } from './routes/notifications';
+import { startSweeper } from './services/sweeper';
 import { errorHandler } from './middleware/errors';
 
 const app = express();
@@ -51,6 +53,7 @@ app.use('/api/projects', projectsRouter);
 app.use('/api/projects', featuresRouter);
 app.use('/api/disputes', disputesRouter);
 app.use('/api/records', recordsRouter);
+app.use('/api/notifications', notificationsRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.', code: 'NOT_FOUND' });
@@ -64,6 +67,8 @@ if (process.env.NODE_ENV !== 'test') {
   app.listen(port, () => {
     console.log(`ProofPay backend listening on http://localhost:${port}`);
   });
+  // Review-window warnings and the 7-day reviewer fallback (FR-9.1, FR-7.7).
+  startSweeper();
 }
 
 export { app };

@@ -15,6 +15,7 @@ import {
   relayTestResult,
 } from '../services/chain';
 import { AppError, asyncHandler } from '../middleware/errors';
+import { notifyEvents } from '../services/notifications';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
 
@@ -96,6 +97,7 @@ featuresRouter.post(
       repoUrl,
       commitHash,
     });
+    await notifyEvents.submitted(projectId, featureId, feature.title);
 
     res.json({
       feature: {
@@ -318,6 +320,7 @@ featuresRouter.post(
 
       return { report: createdReport, updatedFeature: nextFeature };
     });
+    await notifyEvents.testResult(project.id, feature.id, feature.title, overallPassed, reviewWindowEndsAt);
 
     res.status(201).json({
       feature: {
@@ -396,6 +399,7 @@ featuresRouter.post(
     });
 
     await maybeCompleteProject(projectId);
+    await notifyEvents.paid(projectId, featureId, feature.title, feature.price, req.auth!.userId);
 
     res.json({
       feature: {
@@ -459,6 +463,7 @@ featuresRouter.post(
     });
 
     await maybeCompleteProject(projectId);
+    await notifyEvents.reclaimed(projectId, featureId, feature.title, feature.price);
 
     res.json({
       feature: {

@@ -257,6 +257,19 @@ async function main() {
     await shot(client, 'developer-record');
     ok('developer record page renders, including the counters read from the contract');
 
+    console.log('\n10. Notification bell (FR-9.1)');
+    await developer.goto(`${WEB}/projects/${projectId}`);
+    const bell = developer.getByRole('button', { name: /^Notifications, \d+ unread$/ });
+    await bell.waitFor({ timeout: 40_000 });
+    await bell.click();
+    const panel = developer.getByRole('region', { name: 'Notifications' });
+    await panel.getByText('Payment released:').first().waitFor();
+    await panel.getByText('Project ended early:').first().waitFor();
+    await shot(developer, 'notifications');
+    await panel.getByRole('button', { name: 'Mark all as read' }).click();
+    await developer.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
+    ok('bell shows the unread count; payment and early-end notifications listed; mark all as read clears it');
+
     console.log('\nUI END-TO-END PASSED');
   } finally {
     await browser.close();

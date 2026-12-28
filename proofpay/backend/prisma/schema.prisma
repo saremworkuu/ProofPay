@@ -39,35 +39,54 @@ enum DisputeStatus {
   ResolvedPayDeveloper
   ResolvedRefundClient
   ClosedByMutualCancel
+  // FR-7.7: the reviewer did not decide within 7 days and the fallback rule applied.
+  TimedOutPayDeveloper
+  TimedOutNoDecision
+}
+
+/// What a notification is about (SRS FR-9.1).
+enum NotificationKind {
+  Invitation
+  Agreement
+  Funding
+  Submission
+  TestResult
+  WindowEnding
+  Dispute
+  Decision
+  Payment
+  Refund
+  EarlyCancel
 }
 
 model User {
-  id                     String   @id @default(cuid())
-  wallet                 String   @unique
-  role                   UserRole @default(client)
-  displayName            String
-  skills                 String[] @default([])
-  bio                    String   @default("")
-  githubUrl              String   @default("")
-  reviewerApproved       Boolean  @default(false)
-  reviewerSpecialty      String?
-  notifyEmail            String?
-  emailEnabled           Boolean  @default(false)
-  onSubmission           Boolean  @default(true)
-  onTestResult           Boolean  @default(true)
-  onReviewWindowEnding   Boolean  @default(true)
-  onDisputeOpened        Boolean  @default(true)
-  onPaymentReleased      Boolean  @default(true)
-  onboarded              Boolean  @default(false)
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
+  id                   String   @id @default(cuid())
+  wallet               String   @unique
+  role                 UserRole @default(client)
+  displayName          String
+  skills               String[] @default([])
+  bio                  String   @default("")
+  githubUrl            String   @default("")
+  reviewerApproved     Boolean  @default(false)
+  reviewerSpecialty    String?
+  notifyEmail          String?
+  emailEnabled         Boolean  @default(false)
+  onSubmission         Boolean  @default(true)
+  onTestResult         Boolean  @default(true)
+  onReviewWindowEnding Boolean  @default(true)
+  onDisputeOpened      Boolean  @default(true)
+  onPaymentReleased    Boolean  @default(true)
+  onboarded            Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
 
-  clientProjects         Project[]       @relation("ClientProjects")
-  developerProjects      Project[]       @relation("DeveloperProjects")
-  reviewerProjects       Project[]       @relation("ReviewerProjects")
-  changeRequests         ChangeRequest[]
-  openedDisputes         Dispute[]       @relation("OpenedDisputes")
-  assignedDisputes       Dispute[]       @relation("AssignedDisputes")
+  clientProjects    Project[]       @relation("ClientProjects")
+  developerProjects Project[]       @relation("DeveloperProjects")
+  reviewerProjects  Project[]       @relation("ReviewerProjects")
+  changeRequests    ChangeRequest[]
+  openedDisputes    Dispute[]       @relation("OpenedDisputes")
+  assignedDisputes  Dispute[]       @relation("AssignedDisputes")
+  notifications     Notification[]
 }
 
 model AuthNonce {
@@ -108,19 +127,19 @@ model Project {
   cancelProposedAt      DateTime?
   cancelTxHash          String?
   cancelledAt           DateTime?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  clientId          String
-  client            User         @relation("ClientProjects", fields: [clientId], references: [id])
-  developerId       String
-  developer         User         @relation("DeveloperProjects", fields: [developerId], references: [id])
-  reviewerId        String
-  reviewer          User         @relation("ReviewerProjects", fields: [reviewerId], references: [id])
+  clientId    String
+  client      User   @relation("ClientProjects", fields: [clientId], references: [id])
+  developerId String
+  developer   User   @relation("DeveloperProjects", fields: [developerId], references: [id])
+  reviewerId  String
+  reviewer    User   @relation("ReviewerProjects", fields: [reviewerId], references: [id])
 
-  features          Feature[]
-  changeRequests    ChangeRequest[]
-  disputes          Dispute[]
+  features       Feature[]
+  changeRequests ChangeRequest[]
+  disputes       Dispute[]
 
   @@index([clientId])
   @@index([developerId])
@@ -129,37 +148,38 @@ model Project {
 }
 
 model Feature {
-  id                  String          @id @default(cuid())
-  projectId           String
-  project             Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  order               Int
-  title               String
-  description         String
-  price               Decimal         @db.Decimal(18, 6)
-  deadline            DateTime
-  specHash            String
-  state               FeatureState    @default(Pending)
-  submittedRepoUrl    String?
-  submittedCommit     String?
-  submittedAt         DateTime?
-  reviewWindowEndsAt  DateTime?
-  settlementTxHash    String?
-  settledAt           DateTime?
-  createdAt           DateTime        @default(now())
-  updatedAt           DateTime        @updatedAt
+  id                     String       @id @default(cuid())
+  projectId              String
+  project                Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  order                  Int
+  title                  String
+  description            String
+  price                  Decimal      @db.Decimal(18, 6)
+  deadline               DateTime
+  specHash               String
+  state                  FeatureState @default(Pending)
+  submittedRepoUrl       String?
+  submittedCommit        String?
+  submittedAt            DateTime?
+  reviewWindowEndsAt     DateTime?
+  settlementTxHash       String?
+  settledAt              DateTime?
+  windowEndingNotifiedAt DateTime?
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
 
-  checks              TestCheckSpec[]
-  reports             TestReport[]
-  disputes            Dispute[]
+  checks   TestCheckSpec[]
+  reports  TestReport[]
+  disputes Dispute[]
 
   @@unique([projectId, order])
   @@index([state])
 }
 
 model TestCheckSpec {
-  id          String   @id @default(cuid())
+  id          String  @id @default(cuid())
   featureId   String
-  feature     Feature  @relation(fields: [featureId], references: [id], onDelete: Cascade)
+  feature     Feature @relation(fields: [featureId], references: [id], onDelete: Cascade)
   name        String
   description String
   command     String
@@ -209,10 +229,10 @@ model Dispute {
   createdAt        DateTime      @default(now())
   resolvedAt       DateTime?
 
-  openedById       String
-  openedBy         User          @relation("OpenedDisputes", fields: [openedById], references: [id])
-  reviewerId       String
-  reviewer         User          @relation("AssignedDisputes", fields: [reviewerId], references: [id])
+  openedById String
+  openedBy   User   @relation("OpenedDisputes", fields: [openedById], references: [id])
+  reviewerId String
+  reviewer   User   @relation("AssignedDisputes", fields: [reviewerId], references: [id])
 
   @@index([reviewerId, status])
 }
@@ -223,4 +243,21 @@ model SystemSettings {
   pauseReason       String   @default("")
   updatedByWallet   String?
   updatedAt         DateTime @updatedAt
+}
+
+/// In-app notification; also emailed when the user turned email on (SRS FR-9.1, FR-9.2).
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      NotificationKind
+  title     String
+  body      String
+  link      String
+  projectId String?
+  readAt    DateTime?
+  emailedAt DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, createdAt])
 }

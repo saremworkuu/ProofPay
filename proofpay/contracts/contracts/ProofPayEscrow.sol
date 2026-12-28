@@ -20,6 +20,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
 
     uint256 public constant DEFAULT_REVIEW_WINDOW = 5 days;
     uint256 public constant GRACE_PERIOD = 3 days;
+    /// @notice A reviewer who has not decided by then is replaced by the fallback rule (SRS FR-7.7).
+    uint256 public constant REVIEWER_TIMEOUT = 7 days;
 
     bytes32 public constant TEST_RESULT_TYPEHASH =
         keccak256(
@@ -111,6 +113,10 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     mapping(address => DeveloperRecord) private _developerRecords;
     mapping(address => ClientRecord) private _clientRecords;
     mapping(uint256 => CancelProposal) private _cancelProposals;
+    // projectId => featureId => when the open dispute was raised (FR-7.7 timeout clock)
+    mapping(uint256 => mapping(uint256 => uint256)) public disputeOpenedAt;
+    // projectId => featureId => a dispute on failed checks already timed out once
+    mapping(uint256 => mapping(uint256 => bool)) public failedDisputeTimedOut;
 
     // Errors
     error InvalidAddress();
@@ -136,6 +142,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     error CancelSplitTooLarge(uint256 locked);
     error CancelSplitMismatch(uint256 proposed, uint256 given);
     error CancelProposalStale(uint256 proposedLocked, uint256 currentLocked);
+    error ReviewerTimeoutNotReached(uint256 availableAt);
+    error DisputeAlreadyTimedOut();
 
     // Events
     event ReviewerUpdated(address indexed reviewer, bool approved);
@@ -193,6 +201,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         bool paidDeveloper
     );
     event ProjectCompleted(uint256 indexed projectId);
+    event DisputeTimedOut(uint256 indexed projectId, uint256 indexed featureId, bool paidDeveloper);
     event MutualCancelProposed(
         uint256 indexed projectId,
         address indexed proposer,
@@ -525,9 +534,14 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (f.state == FeatureState.Passed && block.timestamp >= f.reviewWindowEndsAt) {
             revert ReviewWindowClosed(f.reviewWindowEndsAt);
         }
+        // After one unanswered dispute on failed checks, another could only delay the client's reclaim.
+        if (f.state == FeatureState.SubmittedFailed && failedDisputeTimedOut[projectId][featureId]) {
+            revert DisputeAlreadyTimedOut();
+        }
 
         f.state = FeatureState.Disputed;
         f.disputedCheckHash = checkIdHash;
+        disputeOpenedAt[projectId][featureId] = block.timestamp;
 
         emit DisputeOpened(projectId, featureId, msg.sender, checkIdHash);
         if (msg.sender == p.client) {
@@ -550,18 +564,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
 
         DeveloperRecord storage dev = _developerRecords[p.developer];
         if (payDeveloper) {
-            _markSettled(p, f, projectId, FeatureState.Paid);
             emit DisputeResolved(projectId, featureId, msg.sender, true);
-            emit FeaturePaid(projectId, featureId, p.developer, f.price);
-            // A feature disputed after failing its checks never counted as delivered;
-            // the reviewer ruling for the developer makes it delivered now.
-            if (f.reviewWindowEndsAt == 0) dev.featuresDelivered += 1;
-            dev.featuresPaid += 1;
-            dev.disputesWon += 1;
-            _clientRecords[p.client].disputesLost += 1;
-            _emitDeveloperRecord(p.developer);
-            _emitClientRecord(p.client);
-            IERC20(p.token).safeTransfer(p.developer, f.price);
+            _payDisputedFeature(p, f, projectId, featureId);
         } else {
             _markSettled(p, f, projectId, FeatureState.Refunded);
             emit DisputeResolved(projectId, featureId, msg.sender, false);
@@ -569,6 +573,29 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
             dev.disputesLost += 1;
             _emitDeveloperRecord(p.developer);
             IERC20(p.token).safeTransfer(p.client, f.price);
+        }
+    }
+
+    /// @notice Fallback when the reviewer has not decided within REVIEWER_TIMEOUT (SRS FR-7.7).
+    /// Anyone may call it. If the feature had passed all its checks, the developer is paid
+    /// (the SRS default). If it was disputed after failing, there is no evidence it was met,
+    /// so it goes back to "tests failed": the developer may resubmit before the deadline and
+    /// the client may reclaim after deadline plus grace, as before the dispute.
+    function applyReviewerTimeout(uint256 projectId, uint256 featureId) external nonReentrant {
+        Project storage p = _getProject(projectId);
+        Feature storage f = _getFeature(p, projectId, featureId);
+        if (f.state != FeatureState.Disputed) revert InvalidFeatureState(f.state);
+        uint256 availableAt = disputeOpenedAt[projectId][featureId] + REVIEWER_TIMEOUT;
+        if (block.timestamp < availableAt) revert ReviewerTimeoutNotReached(availableAt);
+
+        if (f.reviewWindowEndsAt != 0) {
+            emit DisputeTimedOut(projectId, featureId, true);
+            _payDisputedFeature(p, f, projectId, featureId);
+        } else {
+            f.state = FeatureState.SubmittedFailed;
+            f.disputedCheckHash = bytes32(0);
+            failedDisputeTimedOut[projectId][featureId] = true;
+            emit DisputeTimedOut(projectId, featureId, false);
         }
     }
 
@@ -709,6 +736,22 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         if (p.state != ProjectState.Funded && p.state != ProjectState.Active) {
             revert InvalidProjectState(ProjectState.Active, p.state);
         }
+    }
+
+    /// @dev Pays a disputed feature to the developer, counting it as a dispute the developer won.
+    function _payDisputedFeature(Project storage p, Feature storage f, uint256 projectId, uint256 featureId) internal {
+        _markSettled(p, f, projectId, FeatureState.Paid);
+        emit FeaturePaid(projectId, featureId, p.developer, f.price);
+        DeveloperRecord storage dev = _developerRecords[p.developer];
+        // A feature disputed after failing its checks never counted as delivered;
+        // a ruling for the developer makes it delivered now.
+        if (f.reviewWindowEndsAt == 0) dev.featuresDelivered += 1;
+        dev.featuresPaid += 1;
+        dev.disputesWon += 1;
+        _clientRecords[p.client].disputesLost += 1;
+        _emitDeveloperRecord(p.developer);
+        _emitClientRecord(p.client);
+        IERC20(p.token).safeTransfer(p.developer, f.price);
     }
 
     function _recordPaid(address developer) internal {

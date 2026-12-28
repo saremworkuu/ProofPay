@@ -540,6 +540,76 @@ describe("ProofPayEscrow", function () {
     });
   });
 
+  describe("Reviewer timeout fallback (FR-7.7)", function () {
+    const SEVEN_DAYS = 7 * DAY;
+
+    async function result(ctx: Awaited<ReturnType<typeof deployFixture>>, projectId: bigint, fid: bigint, passed: boolean, nonce: bigint) {
+      const expiry = BigInt((await time.latest()) + DAY);
+      const commit = ethers.id(`to-${projectId}-${fid}-${nonce}`);
+      const sig = await ctx.signTestResult(ctx.attester, projectId, fid, commit, passed, nonce, expiry);
+      await ctx.escrow.submitTestResult(projectId, fid, commit, passed, nonce, expiry, sig);
+    }
+
+    it("pays the developer if all checks had passed and the reviewer stays silent for 7 days", async function () {
+      const ctx = await deployFixture();
+      const { escrow, token, client, developer, reviewer, stranger } = ctx;
+      const { projectId, p1 } = await ctx.createAgreedFundedProject(2);
+      await result(ctx, projectId, 0n, true, 1n);
+      await escrow.connect(client).openDispute(projectId, 0n, ethers.id("check"));
+
+      await time.increase(SEVEN_DAYS - 60);
+      await expect(escrow.connect(stranger).applyReviewerTimeout(projectId, 0n)).to.be.revertedWithCustomError(
+        escrow,
+        "ReviewerTimeoutNotReached"
+      );
+      await time.increase(120);
+      const timeoutTx = escrow.connect(stranger).applyReviewerTimeout(projectId, 0n);
+      await expect(timeoutTx).to.changeTokenBalances(token, [escrow, developer, stranger], [-p1, p1, 0n]);
+      await expect(timeoutTx).to.emit(escrow, "DisputeTimedOut").withArgs(projectId, 0n, true);
+      expect((await escrow.getFeature(projectId, 0n)).state).to.equal(4); // Paid
+
+      const dev = await escrow.getDeveloperRecord(developer.address);
+      expect(dev.disputesWon).to.equal(1n);
+      expect((await escrow.getClientRecord(client.address)).disputesLost).to.equal(1n);
+      await expect(escrow.connect(reviewer).resolveDispute(projectId, 0n, false)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidFeatureState"
+      );
+    });
+
+    it("returns a dispute on failed checks to 'tests failed' once, without moving money", async function () {
+      const ctx = await deployFixture();
+      const { escrow, token, client, developer, stranger } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(2);
+      await result(ctx, projectId, 1n, false, 1n);
+      await escrow.connect(developer).openDispute(projectId, 1n, ethers.id("check"));
+      await time.increase(SEVEN_DAYS + 1);
+
+      const timeoutTx = escrow.connect(stranger).applyReviewerTimeout(projectId, 1n);
+      await expect(timeoutTx).to.changeTokenBalances(token, [escrow, developer, client], [0n, 0n, 0n]);
+      await expect(timeoutTx).to.emit(escrow, "DisputeTimedOut").withArgs(projectId, 1n, false);
+      expect((await escrow.getFeature(projectId, 1n)).state).to.equal(1); // SubmittedFailed
+
+      // A second dispute on the same failed feature would only delay the client's reclaim.
+      await expect(
+        escrow.connect(developer).openDispute(projectId, 1n, ethers.id("check"))
+      ).to.be.revertedWithCustomError(escrow, "DisputeAlreadyTimedOut");
+      // The developer can still fix the code and resubmit.
+      await result(ctx, projectId, 1n, true, 2n);
+      expect((await escrow.getFeature(projectId, 1n)).state).to.equal(2); // Passed
+    });
+
+    it("only applies to a feature that is in dispute", async function () {
+      const ctx = await deployFixture();
+      const { escrow, stranger } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(1);
+      await expect(escrow.connect(stranger).applyReviewerTimeout(projectId, 0n)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidFeatureState"
+      );
+    });
+  });
+
   describe("Mutual early cancel (FR-6.3)", function () {
     async function passFeature(ctx: Awaited<ReturnType<typeof deployFixture>>, projectId: bigint, fid: bigint) {
       const expiry = BigInt((await time.latest()) + DAY);

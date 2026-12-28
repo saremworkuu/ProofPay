@@ -3,6 +3,7 @@
 import { Check, ExternalLink, Scale } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { ReviewerDeadline } from '@/components/ReviewerDeadline';
 import { StatusBadge } from '@/components/StatusBadge';
 import { TestReport } from '@/components/TestReport';
 import { api } from '@/lib/api';
@@ -20,6 +21,7 @@ export default function DisputeDetailPage() {
   const { session } = useAuth();
   const [dispute, setDispute] = useState<Dispute | null>(null);
   const [feature, setFeature] = useState<Feature | null>(null);
+  const [parties, setParties] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
@@ -32,6 +34,7 @@ export default function DisputeDetailPage() {
     if (d) {
       const proj = await api.getProjectById(d.projectId);
       setFeature(proj?.features.find((f) => f.id === d.featureId) ?? null);
+      setParties(proj ? [proj.clientWallet.toLowerCase(), proj.developerWallet.toLowerCase()] : []);
     }
     setLoading(false);
   }, [disputeId]);
@@ -156,6 +159,14 @@ export default function DisputeDetailPage() {
           </p>
         </div>
       </section>
+
+      {/* FR-7.7: the reviewer's 7-day deadline and the fallback rule */}
+      <ReviewerDeadline
+        dispute={dispute}
+        feature={feature}
+        canApply={parties.includes(session.wallet?.toLowerCase() ?? '')}
+        onApplied={() => void load()}
+      />
 
       {/* Resolution summary or reviewer ruling form */}
       {dispute.status !== DisputeStatus.Open ? (

@@ -27,6 +27,7 @@ import {
 } from './escrow';
 import { generateMockTxHash } from './contract';
 import {
+  AppNotification,
   ChangeRequestNote,
   Dispute,
   DisputeStatus,
@@ -133,6 +134,8 @@ const DISPUTE_STATUSES: Record<string, DisputeStatus> = {
   ResolvedPayDeveloper: DisputeStatus.ResolvedPayDeveloper,
   ResolvedRefundClient: DisputeStatus.ResolvedRefundClient,
   ClosedByMutualCancel: DisputeStatus.ClosedByMutualCancel,
+  TimedOutPayDeveloper: DisputeStatus.TimedOutPayDeveloper,
+  TimedOutNoDecision: DisputeStatus.TimedOutNoDecision,
 };
 
 const iso = (v: unknown): string | undefined => (v ? new Date(v as string).toISOString() : undefined);
@@ -275,6 +278,7 @@ function mapDispute(d: Json): Dispute {
     resolutionTxHash: d.resolutionTxHash ?? undefined,
     createdAt: iso(d.createdAt)!,
     resolvedAt: iso(d.resolvedAt),
+    reviewerDeadline: iso(d.reviewerDeadline),
   };
 }
 
@@ -670,6 +674,37 @@ export const httpApi = {
     return loadProject(projectId);
   },
 
+  // ----- notifications (FR-9.1) -----
+
+  async getNotifications(_wallet: string): Promise<{ notifications: AppNotification[]; unread: number }> {
+    const data = await request<{ notifications: Json[]; unread: number }>('GET', '/api/notifications');
+    return {
+      unread: data.unread,
+      notifications: data.notifications.map((n) => ({
+        id: n.id,
+        kind: n.kind,
+        title: n.title,
+        body: n.body,
+        link: n.link,
+        createdAt: iso(n.createdAt)!,
+        read: Boolean(n.readAt),
+        emailed: Boolean(n.emailed),
+      })),
+    };
+  },
+
+  async markNotificationsRead(_wallet: string, ids: string[] | 'all'): Promise<void> {
+    await request('POST', '/api/notifications/read', ids === 'all' ? { all: true } : { ids });
+  },
+
+  /** FR-7.7 fallback. The backend relays applyReviewerTimeout (anyone may call it on-chain). */
+  async applyDisputeTimeout(_actorWallet: string, disputeId: string): Promise<Dispute> {
+    await request('POST', `/api/disputes/${encodeURIComponent(disputeId)}/timeout`, {});
+    const dispute = await httpApi.getDisputeById(disputeId);
+    if (!dispute) throw new Error('Dispute not found.');
+    return dispute;
+  },
+
   // ----- disputes -----
 
   async openDispute(
@@ -774,6 +809,19 @@ export const httpApi = {
     return {
       profile,
       onChain: data.onChain ?? null,
+      reviewer: data.reviewer
+        ? {
+            summary: data.reviewer.summary,
+            decisions: (data.reviewer.decisions ?? []).map((d: Json) => ({
+              reference: d.reference,
+              outcome: d.outcome,
+              openedAt: iso(d.openedAt)!,
+              decidedAt: iso(d.decidedAt),
+              daysToDecide: d.daysToDecide ?? null,
+              txHash: d.txHash ?? undefined,
+            })),
+          }
+        : null,
       projectsCompleted: s.projectsCompleted ?? 0,
       projectsActive: s.projectsActive ?? 0,
       featuresPaid: s.paidCount ?? 0,

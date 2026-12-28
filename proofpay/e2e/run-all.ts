@@ -79,6 +79,9 @@ async function main() {
     ATTESTER_PRIVATE_KEY: DEPLOYER.key,
     TEST_RUNNER_SECRET: RUNNER_SECRET,
     ADMIN_WALLETS: DEPLOYER.address,
+    // Notification emails are printed instead of sent; the story checks the emailed flag (FR-9.2).
+    EMAIL_PROVIDER: 'console',
+    APP_URL: 'http://localhost:3000',
   };
   await start('backend (:4000)', process.execPath, [path.join(ROOT, 'backend/node_modules/tsx/dist/cli.mjs'), 'src/server.ts'], path.join(ROOT, 'backend'), /listening/, backendEnv);
 

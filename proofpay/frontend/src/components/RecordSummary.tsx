@@ -2,7 +2,7 @@
 
 import { ExternalLink, Link2, ShieldCheck } from 'lucide-react';
 import { formatTokenAmount, shortenTxHash } from '../lib/contract';
-import { OnChainReputation, WalletRecordSummary } from '../lib/types';
+import { OnChainReputation, ReviewerHistory, WalletRecordSummary } from '../lib/types';
 import { shortenWallet } from '../lib/wallet';
 import { StatusBadge } from './StatusBadge';
 
@@ -90,6 +90,8 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
       </dl>
 
       {record.onChain && <OnChainRecord data={record.onChain} />}
+
+      {record.reviewer && <ReviewerDecisions data={record.reviewer} />}
 
       <div className="flex items-start gap-2.5 text-xs text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
@@ -211,6 +213,87 @@ function OnChainRecord({ data }: { data: OnChainReputation }) {
           </dl>
         </div>
       </div>
+    </section>
+  );
+}
+
+const OUTCOME_LABEL: Record<ReviewerHistory['decisions'][number]['outcome'], string> = {
+  paid_developer: 'Paid developer',
+  refunded_client: 'Refunded client',
+  no_decision_fallback: 'No decision in 7 days (fallback applied)',
+  closed: 'Closed',
+};
+
+/** SRS FR-7.8: a reviewer's public decision history. Outcomes and timing only. */
+function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
+  const s = data.summary;
+  return (
+    <section aria-labelledby="reviewer-decisions" className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="reviewer-decisions" className="text-lg font-semibold text-slate-900">
+          Reviewer decision history
+        </h2>
+        <span className="text-xs text-slate-500">
+          Outcomes and timing only. Disputed checks, reasons and evidence stay private.
+        </span>
+      </div>
+      <dl className="grid grid-cols-2 sm:grid-cols-5 border-y border-slate-200 divide-x divide-slate-200 bg-white">
+        {[
+          ['Decisions', s.decided],
+          ['Paid developer', s.paidDeveloper],
+          ['Refunded client', s.refundedClient],
+          ['Missed 7-day deadline', s.missedDeadline],
+          ['Average time to decide', s.averageDaysToDecide === null ? '—' : `${s.averageDaysToDecide} days`],
+        ].map(([label, value]) => (
+          <div key={label as string} className="p-4">
+            <dt className="text-xs font-medium text-slate-500">{label}</dt>
+            <dd className="mt-1 font-mono text-lg font-semibold text-slate-900 tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {s.open > 0 && (
+        <p className="text-xs text-slate-500">
+          {s.open} dispute{s.open === 1 ? '' : 's'} waiting for a decision.
+        </p>
+      )}
+      {data.decisions.length === 0 ? (
+        <p className="rounded-lg border border-slate-200 bg-white px-5 py-6 text-center text-sm text-slate-500">
+          No disputes decided yet.
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full min-w-[560px] text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                <th className="py-3 px-4">Escrow reference</th>
+                <th className="py-3 px-4">Outcome</th>
+                <th className="py-3 px-4">Decided</th>
+                <th className="py-3 px-4 text-right">Time taken</th>
+                <th className="py-3 px-4">Tx hash</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-sm">
+              {data.decisions.map((d, i) => (
+                <tr key={`${d.reference}-${i}`}>
+                  <td className="py-3 px-4 font-mono text-xs text-slate-900 whitespace-nowrap">{d.reference}</td>
+                  <td className="py-3 px-4 text-slate-700">{OUTCOME_LABEL[d.outcome]}</td>
+                  <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                    {d.decidedAt
+                      ? new Date(d.decidedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                      : '—'}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                    {d.daysToDecide === null ? '—' : `${d.daysToDecide} days`}
+                  </td>
+                  <td className="py-3 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                    {d.txHash ? shortenTxHash(d.txHash) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

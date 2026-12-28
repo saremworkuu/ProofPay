@@ -6,6 +6,8 @@ import { assertChainFeatureState, assertEscrowTxSucceeded, isChainEnabled } from
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { notifyEvents } from '../services/notifications';
+import { applyDisputeTimeout, reviewerDeadline } from '../services/dispute-timeout';
 
 export const disputesRouter = Router();
 
@@ -94,6 +96,15 @@ disputesRouter.post(
       throw new AppError(409, 'The review window has ended; this feature can no longer be disputed.', 'REVIEW_WINDOW_CLOSED');
     }
 
+    // Mirrors the contract: after one unanswered dispute on failed checks, another
+    // would only delay the client's reclaim (FR-7.7).
+    if (feature.state === 'SubmittedFailed') {
+      const timedOut = await prisma.dispute.count({ where: { featureId: feature.id, status: 'TimedOutNoDecision' } });
+      if (timedOut > 0) {
+        throw new AppError(409, 'A dispute on these failed checks already went unanswered; fix and resubmit instead.', 'DISPUTE_ALREADY_TIMED_OUT');
+      }
+    }
+
     const checkIdHash = ethers.id(matchedCheck.name);
 
     const openTxHash =
@@ -127,7 +138,8 @@ disputesRouter.post(
       });
     });
 
-    res.status(201).json({ dispute });
+    await notifyEvents.disputeOpened(dispute.id);
+    res.status(201).json({ dispute: { ...dispute, reviewerDeadline: reviewerDeadline(dispute.createdAt) } });
   })
 );
 
@@ -161,6 +173,7 @@ disputesRouter.get(
     res.json({
       disputes: disputes.map((d) => ({
         ...d,
+        reviewerDeadline: reviewerDeadline(d.createdAt),
         feature: { ...d.feature, price: d.feature.price.toString() },
       })),
     });
@@ -210,6 +223,7 @@ disputesRouter.get(
     res.json({
       dispute: {
         ...dispute,
+        reviewerDeadline: reviewerDeadline(dispute.createdAt),
         feature: {
           ...dispute.feature,
           price: dispute.feature.price.toString(),
@@ -306,7 +320,38 @@ disputesRouter.post(
     });
 
     await maybeCompleteProject(dispute.projectId);
+    await notifyEvents.disputeDecided(dispute.id);
 
+    res.json({ dispute: updated });
+  })
+);
+
+/**
+ * FR-7.7: once the reviewer's 7 days are up, the client or developer can apply
+ * the fallback rule now instead of waiting for the backend's periodic sweep.
+ * In chain mode the backend relays applyReviewerTimeout (anyone may call it),
+ * or checks the caller's own transaction when txHash is sent.
+ */
+disputesRouter.post(
+  '/:disputeId/timeout',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const dispute = await prisma.dispute.findUnique({
+      where: { id: req.params.disputeId },
+      include: { project: { select: { clientId: true, developerId: true } } },
+    });
+    if (!dispute) throw new AppError(404, 'Dispute not found.');
+    const auth = req.auth!;
+    if (
+      auth.role !== 'admin' &&
+      dispute.project.clientId !== auth.userId &&
+      dispute.project.developerId !== auth.userId
+    ) {
+      throw new AppError(403, 'Only the client, developer or an admin can apply the fallback.');
+    }
+    const txHash = typeof req.body?.txHash === 'string' && req.body.txHash.trim() ? req.body.txHash.trim() : null;
+    if (txHash && !TX_HASH_RE.test(txHash)) throw new AppError(400, 'Invalid transaction hash.');
+    const updated = await applyDisputeTimeout(dispute.id, txHash);
     res.json({ dispute: updated });
   })
 );

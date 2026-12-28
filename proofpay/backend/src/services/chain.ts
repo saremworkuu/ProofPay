@@ -23,6 +23,8 @@ export const ESCROW_ABI = [
   'function getClientRecord(address account) view returns (tuple(uint64 projectsFunded, uint64 featuresPaidOnTime, uint64 disputesOpened, uint64 disputesLost))',
   'function getCancelProposal(uint256 projectId) view returns (tuple(address proposer, uint256 developerAmount, uint256 lockedAmount))',
   'function lockedBalance(uint256 projectId) view returns (uint256)',
+  'function disputeOpenedAt(uint256 projectId, uint256 featureId) view returns (uint256)',
+  'function applyReviewerTimeout(uint256 projectId, uint256 featureId)',
   'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
 ] as const;
 
@@ -279,6 +281,31 @@ export async function relayTestResult(input: {
     throw new ChainVerificationError('submitTestResult reverted on-chain.');
   }
   return { txHash: tx.hash as string, alreadyRecorded: false };
+}
+
+/**
+ * Sends applyReviewerTimeout (SRS FR-7.7) from the relayer wallet. Anyone may call
+ * it on-chain; the backend does so for users so the fallback needs no wallet.
+ */
+/** When applyReviewerTimeout becomes callable, by the chain's own clock (seconds). */
+export async function readReviewerTimeoutStatus(
+  onChainProjectId: string,
+  featureIndex: number
+): Promise<{ availableAt: number; chainNow: number }> {
+  const escrow = getEscrowReadContract();
+  const [openedAt, block] = await Promise.all([
+    escrow.disputeOpenedAt(BigInt(onChainProjectId), BigInt(featureIndex)) as Promise<bigint>,
+    provider().getBlock('latest'),
+  ]);
+  return { availableAt: Number(openedAt) + 7 * 86_400, chainNow: block?.timestamp ?? Math.floor(Date.now() / 1000) };
+}
+
+export async function relayReviewerTimeout(onChainProjectId: string, featureIndex: number): Promise<string> {
+  const escrow = getEscrowReadContract().connect(relayerWallet()) as ethers.Contract;
+  const tx = await escrow.applyReviewerTimeout(BigInt(onChainProjectId), BigInt(featureIndex));
+  const receipt = await tx.wait(1);
+  if (!receipt || receipt.status !== 1) throw new ChainVerificationError('applyReviewerTimeout reverted on-chain.');
+  return tx.hash as string;
 }
 
 export function computeFeatureSpecHash(input: {

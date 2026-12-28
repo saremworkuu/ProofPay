@@ -31,6 +31,44 @@ export enum DisputeStatus {
   ResolvedPayDeveloper = 'Resolved — Paid developer',
   ResolvedRefundClient = 'Resolved — Refunded client',
   ClosedByMutualCancel = 'Closed — project ended early',
+  /** FR-7.7: no reviewer decision within 7 days; all checks had passed, so the developer was paid. */
+  TimedOutPayDeveloper = 'No decision — fallback paid developer',
+  /** FR-7.7: no reviewer decision within 7 days; checks had failed, so the feature went back to "tests failed". */
+  TimedOutNoDecision = 'No decision — back to tests failed',
+}
+
+/** An in-app notification (SRS FR-9.1). */
+export interface AppNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  /** App path to open, e.g. /projects/abc. */
+  link: string;
+  createdAt: string;
+  read: boolean;
+  /** Also sent by email (backend mode). */
+  emailed?: boolean;
+}
+
+/** A reviewer's public decision history (SRS FR-7.8): outcomes and timing only. */
+export interface ReviewerHistory {
+  summary: {
+    decided: number;
+    paidDeveloper: number;
+    refundedClient: number;
+    missedDeadline: number;
+    open: number;
+    averageDaysToDecide: number | null;
+  };
+  decisions: Array<{
+    reference: string;
+    outcome: 'paid_developer' | 'refunded_client' | 'no_decision_fallback' | 'closed';
+    openedAt: string;
+    decidedAt?: string;
+    daysToDecide: number | null;
+    txHash?: string;
+  }>;
 }
 
 export interface NotificationSettings {
@@ -178,6 +216,8 @@ export interface Dispute {
   resolutionTxHash?: string;
   createdAt: string;
   resolvedAt?: string;
+  /** After this, the 7-day fallback rule can be applied (FR-7.7). Defaults to createdAt + 7 days. */
+  reviewerDeadline?: string;
 }
 
 export interface SessionState {
@@ -209,6 +249,8 @@ export interface WalletRecordSummary {
   profile: UserProfile;
   /** Present when the backend reads a live contract; absent in the local demo mode. */
   onChain?: OnChainReputation | null;
+  /** Present for reviewers (FR-7.8). */
+  reviewer?: ReviewerHistory | null;
   projectsCompleted: number;
   projectsActive: number;
   featuresPaid: number;
@@ -238,4 +280,6 @@ export interface ProofPayDatabase {
   projects: Project[];
   disputes: Dispute[];
   settings: SystemSettings;
+  /** Demo-mode notifications, keyed by lowercase wallet. */
+  notifications?: Record<string, AppNotification[]>;
 }

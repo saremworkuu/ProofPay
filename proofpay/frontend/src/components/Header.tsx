@@ -6,6 +6,7 @@ import { DEMO_WALLETS } from '../lib/api';
 import { IS_BACKEND } from '../lib/config';
 import { useAuth } from '../lib/auth-context';
 import { Link, useRouter } from '../lib/router';
+import { NotificationBell } from './NotificationBell';
 import { WalletButton } from './WalletButton';
 
 export function Header() {
@@ -67,6 +68,7 @@ export function Header() {
 
         {/* Zone 3: 1 primary action (+ mobile menu toggle on small screens) */}
         <div className="flex items-center gap-2 shrink-0">
+          <NotificationBell />
           <div className="hidden md:block">
             <WalletButton />
           </div>

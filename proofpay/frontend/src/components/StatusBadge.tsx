@@ -54,6 +54,16 @@ const STATUS_MAP: Record<AnyStatus, StyleConfig> = {
     label: 'Refunded client',
     icon: 'refund',
   },
+  [DisputeStatus.TimedOutPayDeveloper]: {
+    text: 'text-emerald-700',
+    label: 'No decision: fallback paid developer',
+    icon: 'clock',
+  },
+  [DisputeStatus.TimedOutNoDecision]: {
+    text: 'text-amber-700',
+    label: 'No decision: back to tests failed',
+    icon: 'clock',
+  },
   [DisputeStatus.ClosedByMutualCancel]: {
     text: 'text-slate-600',
     label: 'Closed (project ended early)',

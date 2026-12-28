@@ -13,6 +13,7 @@ import {
   toTokenUnits,
 } from '../services/chain';
 import { isValidRepoUrl } from '../services/github';
+import { notifyEvents } from '../services/notifications';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -326,6 +327,7 @@ projectsRouter.post(
       include: projectInclude,
     });
 
+    await notifyEvents.invited(project.id);
     res.status(201).json({ project: serializeProject(project) });
   })
 );
@@ -442,6 +444,7 @@ projectsRouter.post(
       },
       include: projectInclude,
     });
+    if (nextState === 'Agreed') await notifyEvents.agreed(project.id, req.auth!.userId);
 
     res.json({ project: serializeProject(updated) });
   })
@@ -488,6 +491,7 @@ projectsRouter.post(
         include: projectInclude,
       });
     });
+    await notifyEvents.changesRequested(project.id, req.auth!.userId);
 
     res.json({ project: serializeProject(updated) });
   })
@@ -518,6 +522,7 @@ projectsRouter.post(
       data: { state: 'Cancelled' },
       include: projectInclude,
     });
+    await notifyEvents.declined(project.id, req.auth!.userId);
 
     res.json({ project: serializeProject(updated) });
   })
@@ -665,6 +670,7 @@ projectsRouter.post(
       },
       include: projectInclude,
     });
+    await notifyEvents.funded(project.id);
 
     res.json({ project: serializeProject(updated) });
   })
@@ -754,6 +760,7 @@ projectsRouter.post(
       },
       include: projectInclude,
     });
+    await notifyEvents.earlyCancel(project.id, req.auth!.userId, 'offered');
     res.json({ project: serializeProject(updated) });
   })
 );
@@ -783,6 +790,7 @@ projectsRouter.post(
       },
       include: projectInclude,
     });
+    await notifyEvents.earlyCancel(project.id, req.auth!.userId, 'withdrawn');
     res.json({ project: serializeProject(updated) });
   })
 );
@@ -832,6 +840,7 @@ projectsRouter.post(
         include: projectInclude,
       });
     });
+    await notifyEvents.earlyCancel(project.id, req.auth!.userId, 'accepted');
     res.json({ project: serializeProject(updated) });
   })
 );

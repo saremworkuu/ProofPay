@@ -143,7 +143,7 @@ recordsRouter.get(
       prisma.project.count({ where: { ...involved, state: { in: ['Funded', 'Active'] } } }),
       prisma.dispute.findMany({
         where: {
-          status: { in: ['ResolvedPayDeveloper', 'ResolvedRefundClient'] },
+          status: { in: ['ResolvedPayDeveloper', 'ResolvedRefundClient', 'TimedOutPayDeveloper'] },
           project: { OR: [{ clientId: user.id }, { developerId: user.id }] },
         },
         select: { status: true, project: { select: { developerId: true } } },
@@ -153,12 +153,64 @@ recordsRouter.get(
     let disputesLost = 0;
     for (const d of resolvedDisputes) {
       const isDeveloper = d.project.developerId === user.id;
-      const developerWon = d.status === 'ResolvedPayDeveloper';
+      const developerWon = d.status === 'ResolvedPayDeveloper' || d.status === 'TimedOutPayDeveloper';
       if (isDeveloper === developerWon) disputesWon += 1;
       else disputesLost += 1;
     }
     const onTimeRate =
       paidCount > 0 ? Math.round((onTimeCount / paidCount) * 100) : null;
+
+    // FR-7.8: a reviewer's public decision history. Outcomes and timing only:
+    // no check names, reasons, notes or evidence (FR-8.3).
+    const reviewed = await prisma.dispute.findMany({
+      where: { reviewerId: user.id, status: { not: 'ClosedByMutualCancel' } },
+      select: {
+        status: true,
+        createdAt: true,
+        resolvedAt: true,
+        resolutionTxHash: true,
+        projectId: true,
+        feature: { select: { order: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const OUTCOMES: Record<string, string> = {
+      ResolvedPayDeveloper: 'paid_developer',
+      ResolvedRefundClient: 'refunded_client',
+      TimedOutPayDeveloper: 'no_decision_fallback',
+      TimedOutNoDecision: 'no_decision_fallback',
+    };
+    const decisions = reviewed
+      .filter((d) => d.status !== 'Open')
+      .map((d) => ({
+        reference: `Escrow #${d.projectId.slice(-6).toUpperCase()} · Milestone #${d.feature.order}`,
+        outcome: OUTCOMES[d.status] ?? 'closed',
+        openedAt: d.createdAt,
+        decidedAt: d.resolvedAt,
+        daysToDecide:
+          d.resolvedAt && d.status.startsWith('Resolved')
+            ? Math.round(((d.resolvedAt.getTime() - d.createdAt.getTime()) / 86_400_000) * 10) / 10
+            : null,
+        txHash: d.resolutionTxHash,
+      }));
+    const decided = decisions.filter((d) => d.daysToDecide !== null);
+    const reviewer =
+      reviewed.length > 0 || user.reviewerApproved
+        ? {
+            summary: {
+              decided: decided.length,
+              paidDeveloper: decisions.filter((d) => d.outcome === 'paid_developer').length,
+              refundedClient: decisions.filter((d) => d.outcome === 'refunded_client').length,
+              missedDeadline: decisions.filter((d) => d.outcome === 'no_decision_fallback').length,
+              open: reviewed.filter((d) => d.status === 'Open').length,
+              averageDaysToDecide:
+                decided.length > 0
+                  ? Math.round((decided.reduce((t, d) => t + d.daysToDecide!, 0) / decided.length) * 10) / 10
+                  : null,
+            },
+            decisions,
+          }
+        : null;
 
     res.json({
       wallet: checksummed,
@@ -183,6 +235,7 @@ recordsRouter.get(
         disputesLost,
       },
       history,
+      reviewer,
     });
   })
 );

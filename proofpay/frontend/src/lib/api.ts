@@ -10,6 +10,7 @@ import {
   TESTNET_CONTRACT_ADDRESS,
 } from './mock-data';
 import {
+  AppNotification,
   Dispute,
   DisputeStatus,
   Feature,
@@ -17,6 +18,7 @@ import {
   Project,
   ProjectState,
   ProofPayDatabase,
+  ReviewerHistory,
   SessionState,
   SystemSettings,
   TestCheckSpec,
@@ -124,6 +126,85 @@ export function getProjectReleased(project: Project): number {
   return project.features
     .filter((f) => f.state === FeatureState.Paid)
     .reduce((sum, f) => sum + Number(f.price || 0), 0);
+}
+
+/** Must match ProofPayEscrow.REVIEWER_TIMEOUT (FR-7.7). */
+export const REVIEWER_TIMEOUT_MS = 7 * DAY_MS;
+
+export function getReviewerDeadline(dispute: Dispute): Date {
+  return dispute.reviewerDeadline
+    ? new Date(dispute.reviewerDeadline)
+    : new Date(new Date(dispute.createdAt).getTime() + REVIEWER_TIMEOUT_MS);
+}
+
+/** Demo-mode notifications (the backend stores real ones). */
+function pushNotice(
+  db: ProofPayDatabase,
+  wallets: Array<string | undefined>,
+  actorWallet: string | undefined,
+  notice: { kind: string; title: string; body: string; link: string }
+): void {
+  db.notifications ??= {};
+  const actor = actorWallet?.toLowerCase();
+  for (const w of new Set(wallets.filter(Boolean).map((x) => x!.toLowerCase()))) {
+    if (w === actor) continue;
+    const list = (db.notifications[w] ??= []);
+    list.unshift({
+      id: `ntf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString(),
+      read: false,
+      ...notice,
+    });
+    list.splice(50);
+  }
+}
+
+function mockReviewerHistory(db: ProofPayDatabase, wallet: string): ReviewerHistory | null {
+  const mine = db.disputes.filter(
+    (d) => d.reviewerWallet.toLowerCase() === wallet && d.status !== DisputeStatus.ClosedByMutualCancel
+  );
+  const user = db.users[wallet];
+  if (mine.length === 0 && !user?.reviewerApproved) return null;
+  const outcome = (s: DisputeStatus): ReviewerHistory['decisions'][number]['outcome'] =>
+    s === DisputeStatus.ResolvedPayDeveloper
+      ? 'paid_developer'
+      : s === DisputeStatus.ResolvedRefundClient
+        ? 'refunded_client'
+        : s === DisputeStatus.TimedOutPayDeveloper || s === DisputeStatus.TimedOutNoDecision
+          ? 'no_decision_fallback'
+          : 'closed';
+  const decisions = mine
+    .filter((d) => d.status !== DisputeStatus.Open)
+    .map((d) => {
+      const reviewerDecided = d.status === DisputeStatus.ResolvedPayDeveloper || d.status === DisputeStatus.ResolvedRefundClient;
+      const project = db.projects.find((p) => p.id === d.projectId);
+      const order = (project?.features.findIndex((f) => f.id === d.featureId) ?? -1) + 1;
+      return {
+        reference: `Escrow #${d.projectId.slice(-6).toUpperCase()} · Milestone #${order}`,
+        outcome: outcome(d.status),
+        openedAt: d.createdAt,
+        decidedAt: d.resolvedAt,
+        daysToDecide:
+          reviewerDecided && d.resolvedAt
+            ? Math.round(((new Date(d.resolvedAt).getTime() - new Date(d.createdAt).getTime()) / DAY_MS) * 10) / 10
+            : null,
+        txHash: d.resolutionTxHash,
+      };
+    });
+  const decided = decisions.filter((d) => d.daysToDecide !== null);
+  return {
+    summary: {
+      decided: decided.length,
+      paidDeveloper: decisions.filter((d) => d.outcome === 'paid_developer').length,
+      refundedClient: decisions.filter((d) => d.outcome === 'refunded_client').length,
+      missedDeadline: decisions.filter((d) => d.outcome === 'no_decision_fallback').length,
+      open: mine.filter((d) => d.status === DisputeStatus.Open).length,
+      averageDaysToDecide: decided.length
+        ? Math.round((decided.reduce((t, d) => t + d.daysToDecide!, 0) / decided.length) * 10) / 10
+        : null,
+    },
+    decisions,
+  };
 }
 
 function mutualCancelSide(project: Project, wallet: string): 'client' | 'developer' {
@@ -836,6 +917,59 @@ const mockApi = {
     return dispute;
   },
 
+  // ----- notifications (FR-9.1) -----
+
+  async getNotifications(wallet: string): Promise<{ notifications: AppNotification[]; unread: number }> {
+    const list = readDb().notifications?.[wallet.toLowerCase()] ?? [];
+    return { notifications: list, unread: list.filter((n) => !n.read).length };
+  },
+
+  async markNotificationsRead(wallet: string, ids: string[] | 'all'): Promise<void> {
+    const db = readDb();
+    for (const n of db.notifications?.[wallet.toLowerCase()] ?? []) {
+      if (ids === 'all' || ids.includes(n.id)) n.read = true;
+    }
+    writeDb(db);
+  },
+
+  /** FR-7.7: the 7-day fallback when the reviewer has not decided. Same rule as the contract. */
+  async applyDisputeTimeout(actorWallet: string, disputeId: string): Promise<Dispute> {
+    const db = readDb();
+    const dispute = db.disputes.find((d) => d.id === disputeId);
+    if (!dispute) throw new Error('Dispute not found.');
+    if (dispute.status !== DisputeStatus.Open) throw new Error('This dispute is already closed.');
+    if (Date.now() < getReviewerDeadline(dispute).getTime()) {
+      throw new Error('The reviewer still has time to decide.');
+    }
+    const project = db.projects.find((p) => p.id === dispute.projectId);
+    const feature = project?.features.find((f) => f.id === dispute.featureId);
+    if (!project || !feature) throw new Error('Feature not found.');
+    const checksPassed = Boolean(feature.reviewWindowEndsAt);
+    const now = new Date().toISOString();
+    dispute.status = checksPassed ? DisputeStatus.TimedOutPayDeveloper : DisputeStatus.TimedOutNoDecision;
+    dispute.resolvedAt = now;
+    dispute.resolutionNote = checksPassed
+      ? 'No reviewer decision within 7 days. All checks had passed, so the developer was paid (fallback rule).'
+      : 'No reviewer decision within 7 days. The checks had not passed, so the feature returned to "tests failed".';
+    if (checksPassed) {
+      feature.state = FeatureState.Paid;
+      feature.settledAt = now;
+      feature.settlementTxHash = generateMockTxHash(`timeout-${feature.id}`);
+      dispute.resolutionTxHash = feature.settlementTxHash;
+      maybeCompleteProject(project);
+    } else {
+      feature.state = FeatureState.SubmittedFailed;
+    }
+    pushNotice(db, [project.clientWallet, project.developerWallet], actorWallet, {
+      kind: 'Decision',
+      title: `Dispute decided: ${feature.title}`,
+      body: dispute.resolutionNote,
+      link: `/projects/${project.id}/features/${feature.id}`,
+    });
+    writeDb(db);
+    return dispute;
+  },
+
   async getDisputes(): Promise<Dispute[]> {
     return readDb().disputes;
   },
@@ -1017,9 +1151,72 @@ const mockApi = {
       tokenSymbol: 'tUSDC',
       onTimeDeliveryRate: submittedTotal > 0 ? Math.round((onTimeCount / submittedTotal) * 100) : 100,
       history,
+      reviewer: mockReviewerHistory(db, w),
     };
   },
 };
+
+// Demo mode: after each successful action, add the notifications the backend would send (FR-9.1).
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Notice = { to: Array<string | undefined>; kind: string; title: string; body: string; link: string };
+const MOCK_NOTICES: { [K in keyof typeof mockApi]?: (args: any[], result: any, db: ProofPayDatabase) => Notice[] } = {
+  createProject: (_a, p: Project) => [
+    { to: [p.developerWallet], kind: 'Invitation', title: `New project invitation: ${p.title}`, body: 'Review the features, prices and agreed checks, then accept, ask for changes or decline.', link: `/projects/${p.id}` },
+    { to: [p.reviewerWallet], kind: 'Invitation', title: `Proposed as reviewer: ${p.title}`, body: 'You will only be asked to act if a dispute is opened.', link: `/projects/${p.id}` },
+  ],
+  acceptProject: (_a, p: Project) =>
+    p.state === ProjectState.Agreed
+      ? [{ to: [p.clientWallet, p.developerWallet], kind: 'Agreement', title: `Agreement locked: ${p.title}`, body: 'Both sides accepted. Next, deposit the full budget.', link: `/projects/${p.id}` }]
+      : [],
+  fundProject: (_a, p: Project) => [
+    { to: [p.developerWallet], kind: 'Funding', title: `Escrow funded: ${p.title}`, body: 'The full budget is locked in the contract. Work can start.', link: `/projects/${p.id}` },
+  ],
+  submitFeatureCommit: ([, projectId], f: Feature, db) => {
+    const p = db.projects.find((x) => x.id === projectId);
+    if (!p) return [];
+    const passed = f.state === FeatureState.Passed;
+    return [{
+      to: [p.clientWallet, p.developerWallet],
+      kind: 'TestResult',
+      title: passed ? `All checks passed: ${f.title}` : `A check failed: ${f.title}`,
+      body: passed ? 'The client can approve payment or open a dispute during the review window.' : 'The feature stays unpaid. The developer can fix it and resubmit before the deadline.',
+      link: `/projects/${p.id}/features/${f.id}`,
+    }];
+  },
+  approveAndReleaseFeature: ([, projectId], f: Feature, db) => {
+    const p = db.projects.find((x) => x.id === projectId);
+    return p ? [{ to: [p.developerWallet, p.clientWallet], kind: 'Payment', title: `Payment released: ${f.title}`, body: `${f.price} ${p.tokenSymbol} was released to the developer.`, link: `/projects/${p.id}/features/${f.id}` }] : [];
+  },
+  openDispute: (_a, d: Dispute, db) => {
+    const p = db.projects.find((x) => x.id === d.projectId);
+    return p ? [
+      { to: [p.reviewerWallet], kind: 'Dispute', title: `Dispute to review: ${d.featureTitle}`, body: `About the check "${d.checkName}". Decide within 7 days or the fallback rule applies.`, link: `/reviewer/disputes/${d.id}` },
+      { to: [p.clientWallet, p.developerWallet], kind: 'Dispute', title: `Dispute opened: ${d.featureTitle}`, body: `About the check "${d.checkName}". Only this feature's funds are frozen.`, link: `/projects/${p.id}/features/${d.featureId}` },
+    ] : [];
+  },
+  resolveDispute: (_a, d: Dispute, db) => {
+    const p = db.projects.find((x) => x.id === d.projectId);
+    return p ? [{ to: [p.clientWallet, p.developerWallet], kind: 'Decision', title: `Dispute decided: ${d.featureTitle}`, body: d.status === DisputeStatus.ResolvedPayDeveloper ? 'The reviewer decided the check was met; the developer was paid.' : 'The reviewer decided the check was not met; the client was refunded.', link: `/projects/${p.id}/features/${d.featureId}` }] : [];
+  },
+  proposeMutualCancel: (_a, p: Project) => [
+    { to: [p.clientWallet, p.developerWallet], kind: 'EarlyCancel', title: `Offer to end early: ${p.title}`, body: 'Open the project to accept the split or make a different offer.', link: `/projects/${p.id}` },
+  ],
+  acceptMutualCancel: (_a, p: Project) => [
+    { to: [p.clientWallet, p.developerWallet], kind: 'EarlyCancel', title: `Project ended early: ${p.title}`, body: 'Both sides agreed; the split was paid out.', link: `/projects/${p.id}` },
+  ],
+};
+for (const [name, build] of Object.entries(MOCK_NOTICES)) {
+  const key = name as keyof typeof mockApi;
+  const original = mockApi[key] as (...args: any[]) => Promise<unknown>;
+  (mockApi as Record<string, unknown>)[key] = async (...args: any[]) => {
+    const result = await original(...args);
+    const db = readDb();
+    for (const n of build!(args, result, db)) pushNotice(db, n.to, args[0], n);
+    writeDb(db);
+    return result;
+  };
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 export type ProofPayApi = typeof mockApi;
 

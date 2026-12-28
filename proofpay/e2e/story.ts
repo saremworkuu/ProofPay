@@ -47,6 +47,7 @@ const ESCROW_ABI = [
   'function openDispute(uint256 projectId, uint256 featureId, bytes32 checkIdHash)',
   'function resolveDispute(uint256 projectId, uint256 featureId, bool payDeveloper)',
   'function proposeMutualCancel(uint256 projectId, uint256 developerAmount)',
+  'function disputeOpenedAt(uint256 projectId, uint256 featureId) view returns (uint256)',
   'function acceptMutualCancel(uint256 projectId, uint256 developerAmount)',
   'function getProject(uint256 projectId) view returns (tuple(address client, address developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount, uint256 settledCount, bool clientAccepted, bool developerAccepted, uint8 state))',
   'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
@@ -212,7 +213,10 @@ async function main() {
   ok(adminUser.role === 'admin', 'deployer wallet is admin via ADMIN_WALLETS');
   await signIn('client');
   await signIn('developer');
-  await api('client', 'PUT', '/api/users/me', { role: 'client', displayName: 'Maya (Northwind Goods)', bio: 'Small online shop' });
+  await api('client', 'PUT', '/api/users/me', {
+    role: 'client', displayName: 'Maya (Northwind Goods)', bio: 'Small online shop',
+    notifications: { email: 'maya@northwind.test', emailEnabled: true },
+  });
   await api('developer', 'PUT', '/api/users/me', { role: 'developer', displayName: 'Daniel Ortiz', skills: ['Node.js', 'Testing'] });
   ok(true, 'client and developer onboarded');
 
@@ -426,6 +430,89 @@ async function main() {
     'contract paid exactly 40 to the developer and 110 back to the client'
   );
   ok((await tokenAs('client').balanceOf(ESCROW)) === escrowStart, 'escrow back to its starting balance again');
+
+  say('Notifications: everyone was told about what concerns them (FR-9.1, FR-9.2)');
+  const inbox = async (who: keyof typeof KEYS) =>
+    (await api<{ notifications: Array<{ kind: string; title: string; projectId: string | null }>; unread: number }>(who, 'GET', '/api/notifications'));
+  const kindsFor = async (who: keyof typeof KEYS) =>
+    new Set((await inbox(who)).notifications.filter((n) => n.projectId === pid).map((n) => n.kind));
+  const devKinds = await kindsFor('developer');
+  const clientKinds = await kindsFor('client');
+  const reviewerKinds = await kindsFor('reviewer');
+  const has = (set: Set<string>, ...kinds: string[]) => kinds.every((k) => set.has(k));
+  ok(has(devKinds, 'Invitation', 'Funding', 'TestResult', 'Dispute', 'Decision', 'Payment'),
+    `developer: invitation, funding, test results, dispute, decision, payment (${[...devKinds].join(', ')})`);
+  ok(has(clientKinds, 'Agreement', 'Submission', 'TestResult', 'Decision') && !clientKinds.has('Dispute'),
+    `client: agreement, submissions, test results, decision; not their own dispute (${[...clientKinds].join(', ')})`);
+  ok(has(reviewerKinds, 'Invitation', 'Dispute'), `reviewer: proposed as reviewer, dispute to decide (${[...reviewerKinds].join(', ')})`);
+  await api('developer', 'POST', '/api/notifications/read', { all: true });
+  ok((await inbox('developer')).unread === 0, 'developer marked everything read');
+  // Emails go out in the background, so give them a moment before checking.
+  let clientEmailed = false;
+  for (let i = 0; i < 20 && !clientEmailed; i++) {
+    const items = (await inbox('client')).notifications as Array<{ kind: string; projectId: string | null; emailed: boolean }>;
+    clientEmailed = items.some((n) => n.projectId === pid && n.kind === 'TestResult' && n.emailed);
+    if (!clientEmailed) await new Promise((r) => setTimeout(r, 250));
+  }
+  ok(clientEmailed, 'client, who turned email on, was also emailed');
+  const othersEmailed = (await Promise.all((['developer', 'reviewer'] as const).map(inbox)))
+    .flatMap((b) => b.notifications as Array<{ emailed: boolean }>).filter((n) => n.emailed).length;
+  ok(othersEmailed === 0, 'nobody who left email off was emailed');
+
+  say('Reviewer does not decide within 7 days: the fallback pays the developer (FR-7.7)');
+  const { project: p3 } = await api('client', 'POST', '/api/projects', {
+    title: 'Gift wrap option', summary: 'One small feature, disputed and then left undecided.', repoUrl: REPO_URL,
+    developerWallet: addr.developer, reviewerWallet: addr.reviewer, reviewWindowDays: 5, budget: '60',
+    features: [feature('Gift wrap checkbox', 60, [['Login works', 'login.test.js']])],
+  });
+  const { project: p3Agreed } = await api('developer', 'POST', `/api/projects/${p3.id}/accept`);
+  const p3f = p3Agreed.features[0] as { id: string; price: string; deadline: string; specHash: string };
+  const p3Create = await escrowAs('client').createProject(addr.developer, addr.reviewer, TOKEN, units(60), 5n * 86_400n,
+    [{ price: units(60), deadline: BigInt(Math.floor(new Date(p3f.deadline).getTime() / 1000)), specHash: p3f.specHash }]);
+  const p3Receipt = await p3Create.wait();
+  const p3ChainId = p3Receipt!.logs.map((l: ethers.Log) => { try { return iface.parseLog(l); } catch { return null; } })
+    .find((l: ethers.LogDescription | null) => l?.name === 'ProjectCreated')!.args.projectId.toString();
+  await api('client', 'POST', `/api/projects/${p3.id}/link-chain`, { onChainProjectId: p3ChainId, txHash: p3Create.hash });
+  await tx(escrowAs('developer').acceptProject(BigInt(p3ChainId)));
+  await tx(tokenAs('client').mint(addr.client, units(60)));
+  await tx(tokenAs('client').approve(ESCROW, units(60)));
+  const p3Fund = await tx(escrowAs('client').fundProject(BigInt(p3ChainId)));
+  await api('client', 'POST', `/api/projects/${p3.id}/fund`, { fundingTxHash: p3Fund, lockedAmount: '60', onChainProjectId: p3ChainId });
+  await api('developer', 'POST', `/api/projects/${p3.id}/features/${p3f.id}/submit`, { repoUrl: REPO_URL, commitHash: repo.fixedCommit });
+  runRunner(p3.id, p3f.id, repo.dir, repo.fixedCommit);
+  const p3DisputeTx = await tx(escrowAs('client').openDispute(BigInt(p3ChainId), 0n, ethers.id('Login works')));
+  const { dispute: d3 } = await api('client', 'POST', '/api/disputes', {
+    projectId: p3.id, featureId: p3f.id, checkName: 'Login works', reason: 'Login should remember the user for a week.', txHash: p3DisputeTx,
+  });
+  ok(Boolean(d3.reviewerDeadline), `dispute opened; the reviewer must decide by ${d3.reviewerDeadline}`);
+  await api('developer', 'POST', `/api/disputes/${d3.id}/timeout`, {}).then(
+    () => { throw new Error('fallback applied before 7 days'); },
+    (err: Error) => ok(/409/.test(err.message), 'the fallback cannot be applied while the reviewer still has time')
+  );
+
+  // Move the local chain's clock past the 7 days, then put it back afterwards so the
+  // story can be run again on the same chain (feature deadlines are based on real time).
+  const snapshot: string = await provider.send('evm_snapshot', []);
+  await provider.send('evm_increaseTime', [7 * 86_400 + 60]);
+  await provider.send('evm_mine', []);
+  const devBeforeFallback: bigint = await tokenAs('client').balanceOf(addr.developer);
+  const { dispute: d3Closed } = await api('developer', 'POST', `/api/disputes/${d3.id}/timeout`, {});
+  ok(d3Closed.status === 'TimedOutPayDeveloper', 'developer applied the fallback; the backend relayed applyReviewerTimeout');
+  ok((await chainFeatureState(p3ChainId, 0)) === 'Paid' &&
+    (await tokenAs('client').balanceOf(addr.developer)) - devBeforeFallback === units(60),
+    'all checks had passed, so the contract paid the developer exactly 60');
+  const decision = (await inbox('client')).notifications.find((n) => n.projectId === p3.id && n.kind === 'Decision');
+  ok(Boolean(decision), `client was told: "${decision?.title}"`);
+
+  say('Reviewer decision history is public, without private details (FR-7.8)');
+  const reviewerRecord = await api(null, 'GET', `/api/records/${addr.reviewer}`);
+  const outcomes = reviewerRecord.reviewer.decisions.map((d: { outcome: string }) => d.outcome);
+  ok(outcomes.includes('paid_developer') && outcomes.includes('no_decision_fallback') && reviewerRecord.reviewer.summary.missedDeadline >= 1,
+    `history lists the ruling and the missed deadline (${reviewerRecord.reviewer.summary.decided} decided, ${reviewerRecord.reviewer.summary.missedDeadline} missed, average ${reviewerRecord.reviewer.summary.averageDaysToDecide} days)`);
+  const publicText = JSON.stringify(reviewerRecord.reviewer);
+  ok(!publicText.includes('Search returns') && !publicText.includes('descriptions would be') && !publicText.includes('Login should'),
+    'no check names, reasons or ruling notes are public');
+  await provider.send('evm_revert', [snapshot]);
 
   console.log('\nEND-TO-END STORY PASSED');
 }
