@@ -48,3 +48,13 @@ Time-based rules (release after the review window, reclaim after deadline plus g
 ## Web app on the same stack
 
 Run `npm run e2e -- --keep` and copy the printed `NEXT_PUBLIC_*` lines into `../frontend/.env.local`. Then run `npm run dev` in `../frontend`, add the local network (`http://127.0.0.1:8545`, chain 31337) to MetaMask, and import the Hardhat test keys the story uses (listed in `story.ts`). These keys are public and only for the local chain; never send real funds to them.
+
+## Browser click-through (`npm run ui`)
+
+`ui.ts` drives the real web app in Chrome (through `playwright-core`; it uses your installed Chrome, Edge or Chromium, so no browser download is needed). It plays both sides of one project in two browser windows. A small wallet stub stands in for MetaMask: it signs with the local Hardhat accounts #5 (client) and #6 (developer), so every signature and transaction is real and is checked by the backend and the contract.
+
+1. `npm run e2e -- --keep`. Leave it running.
+2. In `../frontend`, start the app in testnet mode with the printed `NEXT_PUBLIC_*` values: `npm run dev`.
+3. In this folder, run `npm run ui`. Set `WEB_URL` if the app is not on `http://localhost:3000`.
+
+Steps covered: wallet sign-in and onboarding, creating the project through the form, the developer accepting it, registering and confirming on-chain, test tokens, depositing 450, submitting a commit (the script runs the test runner locally, as the GitHub workflow would), the page updating with the signed report, approving, the on-chain payout of exactly 450 to the developer, and the public record page. Screenshots of each step go to `ui-shots/`; if a step fails, a `NN-FAILED.png` screenshot is saved along with any on-screen error. You can rerun it against the same stack, because each run creates a new project.

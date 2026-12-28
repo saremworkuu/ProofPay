@@ -33,8 +33,8 @@ export default function ProjectDetailPage() {
   const [draftBudget, setDraftBudget] = useState(0);
   const [draftFeatures, setDraftFeatures] = useState<EditableFeatureDraft[]>([]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     const [proj, allUsers] = await Promise.all([
       api.getProjectById(projectId),
       api.getAllUsers(),
@@ -277,7 +277,7 @@ export default function ProjectDetailPage() {
       </div>
 
       {/* Real testnet: register / confirm the agreement on-chain before funding */}
-      <ChainSetupPanel project={project} onChanged={() => void load()} />
+      <ChainSetupPanel project={project} onChanged={() => void load(true)} />
 
       {feedback && (
         <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">

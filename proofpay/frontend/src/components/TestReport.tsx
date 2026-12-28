@@ -109,7 +109,7 @@ export function TestReport({ report }: { report: TestReportType }) {
         <span suppressHydrationWarning>
           Ran {new Date(report.executedAt).toLocaleString('en-US')}
         </span>
-        <span className="font-mono">Runner signature: {report.runnerSignature}</span>
+        <span className="font-mono break-all">Runner signature: {report.runnerSignature}</span>
       </div>
     </section>
   );
