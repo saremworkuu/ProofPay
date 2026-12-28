@@ -3,6 +3,7 @@
 import { Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { DEMO_WALLETS } from '../lib/api';
+import { IS_BACKEND } from '../lib/config';
 import { useAuth } from '../lib/auth-context';
 import { Link, useRouter } from '../lib/router';
 import { WalletButton } from './WalletButton';
@@ -16,7 +17,12 @@ export function Header() {
     { href: '/projects', label: 'Projects' },
     { href: '/reviewer', label: 'Reviewer' },
     {
-      href: `/records/${session.wallet ?? DEMO_WALLETS.developer}`,
+      // Mock mode falls back to a demo record; with the backend, sign in to see yours.
+      href: session.wallet
+        ? `/records/${session.wallet}`
+        : IS_BACKEND
+          ? '/sign-in'
+          : `/records/${DEMO_WALLETS.developer}`,
       label: 'Records',
       matchPrefix: '/records',
     },

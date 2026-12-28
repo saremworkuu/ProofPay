@@ -3,6 +3,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, clearSession, DEMO_WALLETS, getSession, resetDemoData, saveSession } from './api';
 import { SessionState, UserProfile } from './types';
+import { IS_BACKEND } from './config';
 import { buildLoginMessage, createDemoSignature, generateNonce } from './wallet';
 
 interface AuthContextValue {
@@ -45,6 +46,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const stored = getSession();
+    // Backend mode: a stored wallet is only signed in if its API token is still valid.
+    if (IS_BACKEND && stored.wallet && !api.hasSession()) {
+      clearSession();
+      setHydrated(true);
+      setLoading(false);
+      return;
+    }
     if (stored.wallet) {
       setSession(stored);
       setHydrated(true);
@@ -52,7 +60,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const hasCleared = window.sessionStorage.getItem('proofpay_signed_out');
-    if (!hasCleared) {
+    // The auto demo account only exists in mock mode; real sign-in needs a wallet signature.
+    if (!hasCleared && !IS_BACKEND) {
       const message = buildLoginMessage(DEMO_WALLETS.client, generateNonce());
       const nextSession: SessionState = {
         wallet: DEMO_WALLETS.client,
@@ -84,6 +93,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [session.wallet]);
 
   const signInWithDemoWallet = useCallback(async (wallet: string) => {
+    if (IS_BACKEND) {
+      throw new Error('Demo accounts are not available with the real backend. Connect a wallet instead.');
+    }
     window.sessionStorage.removeItem('proofpay_signed_out');
     const message = buildLoginMessage(wallet, generateNonce());
     const nextSession: SessionState = {
@@ -102,15 +114,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithExternalSession = useCallback(async (nextSession: SessionState) => {
     window.sessionStorage.removeItem('proofpay_signed_out');
+    // Backend mode: exchanges the signature for an API session (throws if rejected).
+    const profile = await api.completeLogin(nextSession);
     saveSession(nextSession);
     setSession(nextSession);
-    const profile = nextSession.wallet ? await api.getUser(nextSession.wallet) : null;
     setUser(profile);
     return profile;
   }, []);
 
   const signOut = useCallback(() => {
     window.sessionStorage.setItem('proofpay_signed_out', '1');
+    api.signOut();
     clearSession();
     setSession({
       wallet: null,

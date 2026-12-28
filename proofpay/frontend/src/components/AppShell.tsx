@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { Footer } from '@/components/Footer';
 import { Header } from '@/components/Header';
 import { RoleToolbar } from '@/components/RoleToolbar';
+import { IS_BACKEND } from '@/lib/config';
 import { AuthProvider } from '@/lib/auth-context';
 import { RefreshProvider, useTriggerRefresh } from '@/lib/refresh-context';
 
@@ -35,7 +36,8 @@ function ShellInner({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       <Header />
-      {pathname !== '/' && <RoleToolbar onChanged={triggerRefresh} />}
+      {/* Demo role switcher: mock mode only (real accounts need real wallet signatures) */}
+      {!IS_BACKEND && pathname !== '/' && <RoleToolbar onChanged={triggerRefresh} />}
       <main className="flex-1">{children}</main>
       <Footer />
     </div>

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { FeatureCard } from '@/components/FeatureCard';
 import { EditableFeatureDraft, FeatureEditor } from '@/components/FeatureEditor';
 import { StatusBadge } from '@/components/StatusBadge';
+import { ChainSetupPanel } from '@/components/ChainSetupPanel';
 import { api, getProjectBudget, getProjectReleased } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { formatTokenAmount, shortenTxHash } from '@/lib/contract';
@@ -274,6 +275,9 @@ export default function ProjectDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Real testnet: register / confirm the agreement on-chain before funding */}
+      <ChainSetupPanel project={project} onChanged={() => void load()} />
 
       {feedback && (
         <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">

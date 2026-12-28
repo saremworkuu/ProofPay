@@ -2,14 +2,13 @@
 
 import { ArrowRight, ShieldCheck, Wallet } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { DEMO_WALLETS } from '@/lib/api';
+import { api, DEMO_WALLETS } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Link, useRouter } from '@/lib/router';
 import { UserRole } from '@/lib/types';
+import { IS_BACKEND } from '@/lib/config';
 import {
-  buildLoginMessage,
   connectInjectedWallet,
-  generateNonce,
   getWalletErrorMessage,
   hasInjectedWallet,
   isEmbeddedIframe,
@@ -51,6 +50,7 @@ export default function SignInPage() {
   const [pendingWallet, setPendingWallet] = useState<string | null>(null);
   const [networkName, setNetworkName] = useState('Sepolia Testnet');
   const [loginMessage, setLoginMessage] = useState('');
+  const [loginNonce, setLoginNonce] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [walletEnv, setWalletEnv] = useState({ hasWallet: false, inIframe: false });
@@ -69,7 +69,10 @@ export default function SignInPage() {
       const result = await connectInjectedWallet();
       setPendingWallet(result.wallet);
       setNetworkName(result.networkName);
-      setLoginMessage(buildLoginMessage(result.wallet, generateNonce()));
+      // Backend mode signs the server-issued challenge; mock mode builds one locally.
+      const challenge = await api.getLoginChallenge(result.wallet);
+      setLoginMessage(challenge.message);
+      setLoginNonce(challenge.nonce);
       setStep('sign');
     } catch (err) {
       setError(getWalletErrorMessage(err));
@@ -90,6 +93,7 @@ export default function SignInPage() {
         signature,
         signedAt: new Date().toISOString(),
         isDemoWallet: false,
+        loginNonce,
       });
       if (profile?.role === UserRole.Admin) {
         navigate('/admin');
@@ -197,7 +201,8 @@ export default function SignInPage() {
         )}
       </section>
 
-      {/* Testnet demo accounts */}
+      {/* Testnet demo accounts (mock mode only: they have no real keys) */}
+      {!IS_BACKEND && (
       <section className="space-y-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
@@ -251,6 +256,7 @@ export default function SignInPage() {
           })}
         </div>
       </section>
+      )}
 
       <div className="flex items-start gap-2.5 text-sm text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" aria-hidden="true" />

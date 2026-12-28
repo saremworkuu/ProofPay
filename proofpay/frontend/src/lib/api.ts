@@ -1,4 +1,7 @@
 import { generateMockTxHash } from './contract';
+import { IS_BACKEND } from './config';
+import { httpApi } from './http-api';
+import { buildLoginMessage, generateNonce } from './wallet';
 import {
   DEFAULT_GRACE_PERIOD_DAYS,
   DEFAULT_REVIEW_WINDOW_DAYS,
@@ -124,7 +127,42 @@ function findUser(db: ProofPayDatabase, wallet: string): UserProfile | null {
   return db.users[wallet.toLowerCase()] ?? null;
 }
 
-export const api = {
+const mockApi = {
+  // ----- sign-in: mock mode builds the message locally (no backend) -----
+
+  async getLoginChallenge(wallet: string): Promise<{ message: string; nonce: string }> {
+    const nonce = generateNonce();
+    return { message: buildLoginMessage(wallet, nonce), nonce };
+  },
+
+  async completeLogin(session: SessionState): Promise<UserProfile | null> {
+    return session.wallet ? findUser(readDb(), session.wallet) : null;
+  },
+
+  hasSession(): boolean {
+    return true;
+  },
+
+  signOut(): void {},
+
+  // ----- on-chain steps do not exist in mock mode -----
+
+  async getChainStatus(_project: Project): Promise<{ enabled: boolean; onChainState: string | null }> {
+    return { enabled: false, onChainState: null };
+  },
+
+  async registerOnChain(_actorWallet: string, _projectId: string): Promise<Project> {
+    throw new Error('On-chain registration is only available with a testnet contract configured.');
+  },
+
+  async confirmOnChain(_actorWallet: string, _projectId: string): Promise<void> {
+    throw new Error('On-chain confirmation is only available with a testnet contract configured.');
+  },
+
+  async mintTestTokens(_actorWallet: string): Promise<string> {
+    throw new Error('Test tokens are only needed when a testnet contract is configured.');
+  },
+
   async getSettings(): Promise<SystemSettings> {
     return readDb().settings;
   },
@@ -888,6 +926,11 @@ export const api = {
     };
   },
 };
+
+export type ProofPayApi = typeof mockApi;
+
+/** The data layer every page uses: localStorage mock or the real backend (see config.ts). */
+export const api: ProofPayApi = IS_BACKEND ? httpApi : mockApi;
 
 export {
   DEFAULT_GRACE_PERIOD_DAYS,

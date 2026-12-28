@@ -501,6 +501,67 @@ projectsRouter.post(
   })
 );
 
+/**
+ * Client registered the locked agreement on-chain (createProject). Links the
+ * on-chain id after checking the chain project is this exact agreement.
+ * The developer then confirms with acceptProject, and the client funds.
+ */
+projectsRouter.post(
+  '/:projectId/link-chain',
+  requireAuth,
+  requireRole('client'),
+  asyncHandler(async (req, res) => {
+    const project = await prisma.project.findUnique({
+      where: { id: req.params.projectId },
+      include: {
+        client: { select: { wallet: true } },
+        developer: { select: { wallet: true } },
+        reviewer: { select: { wallet: true } },
+        features: { orderBy: { order: 'asc' }, select: { specHash: true } },
+      },
+    });
+    if (!project) throw new AppError(404, 'Project not found.');
+    if (project.clientId !== req.auth!.userId) {
+      throw new AppError(403, 'Only the project client can register the agreement on-chain.');
+    }
+    if (project.state !== 'Agreed') {
+      throw new AppError(409, 'Both sides must accept before the agreement goes on-chain.');
+    }
+    if (project.onChainProjectId) {
+      throw new AppError(409, 'This agreement is already registered on-chain.', 'ALREADY_LINKED');
+    }
+    const onChainProjectId =
+      typeof req.body?.onChainProjectId === 'string' && /^\d+$/.test(req.body.onChainProjectId.trim())
+        ? req.body.onChainProjectId.trim()
+        : '';
+    const txHash = typeof req.body?.txHash === 'string' ? req.body.txHash.trim() : '';
+    if (!onChainProjectId) throw new AppError(400, 'onChainProjectId is required.');
+    if (!TX_HASH_RE.test(txHash)) throw new AppError(400, 'Provide the createProject transaction hash.');
+
+    if (isChainEnabled()) {
+      await assertEscrowTxSucceeded(txHash);
+      const chainProject = await readChainProject(onChainProjectId);
+      const chainSpecHashes = await Promise.all(
+        project.features.map((_, i) => readChainFeature(onChainProjectId, i).then((f) => f.specHash))
+      );
+      const mismatch = compareAgreement(chainProject, chainSpecHashes, {
+        clientWallet: project.client.wallet,
+        developerWallet: project.developer.wallet,
+        reviewerWallet: project.reviewer.wallet,
+        featureSpecHashes: project.features.map((f) => f.specHash),
+      });
+      if (mismatch) throw new AppError(409, mismatch, 'AGREEMENT_MISMATCH');
+    }
+
+    const updated = await prisma.project.update({
+      where: { id: project.id },
+      data: { onChainProjectId },
+      include: projectInclude,
+    });
+    res.json({ project: serializeProject(updated) });
+  })
+);
+
 projectsRouter.post(
   '/:projectId/fund',
   requireAuth,

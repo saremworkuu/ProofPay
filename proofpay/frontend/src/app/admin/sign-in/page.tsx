@@ -6,10 +6,9 @@ import { api, DEMO_WALLETS } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Link, useRouter } from '@/lib/router';
 import { UserRole } from '@/lib/types';
+import { IS_BACKEND } from '@/lib/config';
 import {
-  buildLoginMessage,
   connectInjectedWallet,
-  generateNonce,
   getWalletErrorMessage,
   hasInjectedWallet,
   isEmbeddedIframe,
@@ -24,6 +23,7 @@ export default function AdminSignInPage() {
   const [pendingWallet, setPendingWallet] = useState<string | null>(null);
   const [networkName, setNetworkName] = useState('Sepolia Testnet');
   const [loginMessage, setLoginMessage] = useState('');
+  const [loginNonce, setLoginNonce] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [walletEnv, setWalletEnv] = useState({ hasWallet: false, inIframe: false });
@@ -40,8 +40,10 @@ export default function AdminSignInPage() {
     setBusy(true);
     try {
       const result = await connectInjectedWallet();
-      const existing = await api.getUser(result.wallet);
-      if (!existing || existing.role !== UserRole.Admin) {
+      // Mock mode can pre-check the role; with the backend, an ADMIN_WALLETS
+      // wallet may have no account until it signs in, so the check runs after login.
+      const existing = IS_BACKEND ? null : await api.getUser(result.wallet);
+      if (!IS_BACKEND && (!existing || existing.role !== UserRole.Admin)) {
         setError(
           `Wallet ${shortenWallet(result.wallet, 6)} is not registered as a governance admin.`
         );
@@ -49,7 +51,9 @@ export default function AdminSignInPage() {
       }
       setPendingWallet(result.wallet);
       setNetworkName(result.networkName);
-      setLoginMessage(buildLoginMessage(result.wallet, generateNonce()));
+      const challenge = await api.getLoginChallenge(result.wallet);
+      setLoginMessage(challenge.message);
+      setLoginNonce(challenge.nonce);
       setStep('sign');
     } catch (err) {
       setError(getWalletErrorMessage(err));
@@ -70,6 +74,7 @@ export default function AdminSignInPage() {
         signature,
         signedAt: new Date().toISOString(),
         isDemoWallet: false,
+        loginNonce,
       });
       if (profile?.role !== UserRole.Admin) {
         setError('Only approved governance admin wallets can access the admin console.');
@@ -198,7 +203,8 @@ export default function AdminSignInPage() {
         )}
       </section>
 
-      {/* Testnet preview admin sign-in */}
+      {/* Testnet preview admin sign-in (mock mode only) */}
+      {!IS_BACKEND && (
       <section className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-slate-900">
@@ -220,6 +226,7 @@ export default function AdminSignInPage() {
           Sign in as Admin
         </button>
       </section>
+      )}
 
       <div className="flex items-start gap-2.5 text-xs text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" aria-hidden="true" />

@@ -146,14 +146,21 @@ authRouter.post(
     const checksummed = ethers.getAddress(rawWallet);
     const shortLabel = `${checksummed.slice(0, 6)}...${checksummed.slice(-4)}`;
 
+    // Admins are bootstrapped from ADMIN_WALLETS (comma-separated); nobody can self-promote.
+    const isConfiguredAdmin = (process.env.ADMIN_WALLETS ?? '')
+      .split(',')
+      .map((w) => w.trim().toLowerCase())
+      .filter(Boolean)
+      .includes(walletLower);
+
     const user = await prisma.user.upsert({
       where: { wallet: walletLower },
-      update: {},
+      update: isConfiguredAdmin ? { role: 'admin', onboarded: true } : {},
       create: {
         wallet: walletLower,
-        role: 'client',
-        displayName: shortLabel,
-        onboarded: false,
+        role: isConfiguredAdmin ? 'admin' : 'client',
+        displayName: isConfiguredAdmin ? `Admin ${shortLabel}` : shortLabel,
+        onboarded: isConfiguredAdmin,
       },
     });
 

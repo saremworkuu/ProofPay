@@ -3,9 +3,11 @@
 import { Lock, ShieldCheck } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { ChainSetupPanel } from '@/components/ChainSetupPanel';
 import { StatusBadge } from '@/components/StatusBadge';
 import { api, getProjectBudget } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { CHAIN_ENABLED, IS_BACKEND } from '@/lib/config';
 import {
   encodeEscrowCall,
   formatTokenAmount,
@@ -27,14 +29,17 @@ export default function FundProjectPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  // Real testnet: deposit only after the agreement is registered and confirmed on-chain.
+  const [chainReady, setChainReady] = useState(!CHAIN_ENABLED);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
-    setLoading(true);
+    setLoading((wasLoading) => wasLoading || reloadKey === 0);
     void api.getProjectById(projectId).then((p) => {
       setProject(p);
       setLoading(false);
     });
-  }, [projectId, refreshKey]);
+  }, [projectId, refreshKey, reloadKey]);
 
   if (loading) {
     return (
@@ -180,10 +185,21 @@ export default function FundProjectPage() {
         </div>
       ) : !isClient ? (
         <div className="rounded-lg border border-slate-200 bg-slate-100 p-5 text-sm text-slate-700">
-          Only the client wallet ({shortenWallet(project.clientWallet, 4)}) can deposit the project budget. Switch to Client (Maya) in the toolbar above to test funding.
+          {CHAIN_ENABLED ? (
+            <ChainSetupPanel project={project} onChanged={() => setReloadKey((k) => k + 1)} />
+          ) : null}
+          <p className={CHAIN_ENABLED ? 'mt-4' : ''}>
+            Only the client wallet ({shortenWallet(project.clientWallet, 4)}) can deposit the project budget.
+            {IS_BACKEND ? '' : ' Switch to Client (Maya) in the toolbar above to test funding.'}
+          </p>
         </div>
       ) : (
         <div className="space-y-4">
+          <ChainSetupPanel
+            project={project}
+            onChanged={() => setReloadKey((k) => k + 1)}
+            onReadyToFund={setChainReady}
+          />
           <label className="flex items-start gap-3 text-sm text-slate-700 cursor-pointer">
             <input
               type="checkbox"
@@ -204,12 +220,14 @@ export default function FundProjectPage() {
 
           <button
             type="button"
-            disabled={!confirmed || submitting}
+            disabled={!confirmed || submitting || !chainReady}
             onClick={() => void handleDeposit()}
             className="w-full sm:w-auto rounded-md bg-blue-700 px-6 py-3 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50 cursor-pointer min-h-[44px]"
           >
             {submitting
-              ? 'Depositing to testnet escrow…'
+              ? CHAIN_ENABLED
+                ? 'Confirm the approval and deposit in your wallet…'
+                : 'Depositing to testnet escrow…'
               : `Deposit ${formatTokenAmount(totalBudget, project.tokenSymbol)}`}
           </button>
         </div>

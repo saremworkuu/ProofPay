@@ -101,6 +101,8 @@ export interface Feature {
   disputeId?: string;
   settlementTxHash?: string;
   settledAt?: string;
+  /** Agreement fingerprint stored on-chain (backend mode). */
+  specHash?: string;
 }
 
 export interface ChangeRequestNote {
@@ -135,6 +137,8 @@ export interface Project {
   updatedAt: string;
   features: Feature[];
   changeRequests: ChangeRequestNote[];
+  /** Escrow contract project id once registered on-chain (backend mode). */
+  onChainProjectId?: string;
 }
 
 export interface Dispute {
@@ -166,6 +170,8 @@ export interface SessionState {
   signature: string | null;
   signedAt: string | null;
   isDemoWallet: boolean;
+  /** Backend-issued sign-in nonce the signature is over (backend mode). */
+  loginNonce?: string;
 }
 
 export interface SystemSettings {

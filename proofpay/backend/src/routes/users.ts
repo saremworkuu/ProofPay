@@ -312,3 +312,31 @@ usersRouter.patch(
     res.json({ settings });
   })
 );
+
+/** Admin: every account, for the admin console. */
+usersRouter.get(
+  '/',
+  requireAuth,
+  requireRole('admin'),
+  asyncHandler(async (_req, res) => {
+    const users = await prisma.user.findMany({ orderBy: { createdAt: 'asc' } });
+    res.json({ users: users.map(serializeProfile) });
+  })
+);
+
+/**
+ * Public profile by wallet (FR-1.4, FR-8.3). Never includes notification
+ * settings or email; those stay private to the owner (SRS 6.3).
+ * Declared last so it cannot shadow /me, /reviewers or /settings.
+ */
+usersRouter.get(
+  '/:wallet',
+  asyncHandler(async (req, res) => {
+    const raw = req.params.wallet?.trim() ?? '';
+    if (!ethers.isAddress(raw)) throw new AppError(400, 'Invalid wallet address.');
+    const user = await prisma.user.findUnique({ where: { wallet: raw.toLowerCase() } });
+    if (!user) throw new AppError(404, 'No ProofPay profile for this wallet.', 'NOT_FOUND');
+    const { notifications: _private, ...profile } = serializeProfile(user);
+    res.json({ user: profile });
+  })
+);

@@ -1,6 +1,7 @@
 'use client';
 
 import { DEMO_WALLETS } from '../lib/api';
+import { IS_BACKEND } from '../lib/config';
 import { Link } from '../lib/router';
 
 export function Footer() {
@@ -23,9 +24,11 @@ export function Footer() {
           <Link href="/reviewer" className="hover:text-slate-900">
             Reviewer queue
           </Link>
-          <Link href={`/records/${DEMO_WALLETS.developer}`} className="hover:text-slate-900">
-            Public records
-          </Link>
+          {!IS_BACKEND && (
+            <Link href={`/records/${DEMO_WALLETS.developer}`} className="hover:text-slate-900">
+              Public records
+            </Link>
+          )}
           <Link href="/admin" className="hover:text-slate-900">
             Admin
           </Link>

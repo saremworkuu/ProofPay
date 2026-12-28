@@ -121,6 +121,28 @@ recordsRouter.get(
     });
 
     const totalSettled = history.length;
+
+    // Reputation counters (FR-8.1, FR-8.2): project and dispute outcomes only, no private details.
+    const involved = { OR: [{ clientId: user.id }, { developerId: user.id }, { reviewerId: user.id }] };
+    const [projectsCompleted, projectsActive, resolvedDisputes] = await Promise.all([
+      prisma.project.count({ where: { ...involved, state: 'Completed' } }),
+      prisma.project.count({ where: { ...involved, state: { in: ['Funded', 'Active'] } } }),
+      prisma.dispute.findMany({
+        where: {
+          status: { not: 'Open' },
+          project: { OR: [{ clientId: user.id }, { developerId: user.id }] },
+        },
+        select: { status: true, project: { select: { developerId: true } } },
+      }),
+    ]);
+    let disputesWon = 0;
+    let disputesLost = 0;
+    for (const d of resolvedDisputes) {
+      const isDeveloper = d.project.developerId === user.id;
+      const developerWon = d.status === 'ResolvedPayDeveloper';
+      if (isDeveloper === developerWon) disputesWon += 1;
+      else disputesLost += 1;
+    }
     const onTimeRate =
       paidCount > 0 ? Math.round((onTimeCount / paidCount) * 100) : null;
 
@@ -140,6 +162,10 @@ recordsRouter.get(
         refundedCount,
         reclaimedCount,
         onTimeRate,
+        projectsCompleted,
+        projectsActive,
+        disputesWon,
+        disputesLost,
       },
       history,
     });

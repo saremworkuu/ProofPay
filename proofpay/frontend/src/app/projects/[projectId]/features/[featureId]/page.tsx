@@ -12,6 +12,7 @@ import {
   isReviewWindowExpired,
 } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { IS_BACKEND } from '@/lib/config';
 import { formatTokenAmount, shortenTxHash } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
 import { Link } from '@/lib/router';
@@ -33,9 +34,11 @@ export default function FeatureDetailPage() {
   const [repoUrl, setRepoUrl] = useState('');
   const [commitHash, setCommitHash] = useState('e8c42b9');
   const [simulateMode, setSimulateMode] = useState<'pass' | 'fail'>('pass');
+  // Backend mode: id of the latest report when we submitted; poll until a newer one lands.
+  const [awaitingRunner, setAwaitingRunner] = useState<{ reportId: string | null } | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     const proj = await api.getProjectById(projectId);
     const found = proj?.features.find((f) => f.id === featureId) ?? null;
     setProject(proj);
@@ -49,6 +52,22 @@ export default function FeatureDetailPage() {
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
+
+  useEffect(() => {
+    if (!awaitingRunner) return;
+    const latestId = feature?.latestReport?.id ?? null;
+    if (latestId !== awaitingRunner.reportId) {
+      setAwaitingRunner(null);
+      setFeedback(
+        feature?.state === FeatureState.Passed
+          ? 'The test runner finished: all checks passed and the review window is open.'
+          : 'The test runner finished and at least one check failed. See the report below, fix it, and resubmit.'
+      );
+      return;
+    }
+    const timer = window.setInterval(() => void load(true), 15_000);
+    return () => window.clearInterval(timer);
+  }, [awaitingRunner, feature, load]);
 
   if (loading) {
     return (
@@ -116,6 +135,13 @@ export default function FeatureDetailPage() {
         simulateMode,
         repoUrl
       );
+      if (IS_BACKEND) {
+        // The real runner reports back asynchronously (usually a few minutes).
+        setAwaitingRunner({ reportId: feature.latestReport?.id ?? null });
+        await load(true);
+        setFeedback('Submitted. The agreed tests are running on the ProofPay runner; this page updates when the report arrives.');
+        return;
+      }
       await load();
       setFeedback(
         updated.state === FeatureState.Passed
@@ -259,7 +285,7 @@ export default function FeatureDetailPage() {
         <ReviewCountdown
           endsAt={feature.reviewWindowEndsAt}
           reviewWindowDays={project.reviewWindowDays}
-          allowFastForward={isDeveloper || isClient}
+          allowFastForward={!IS_BACKEND && (isDeveloper || isClient)}
           onFastForward={() => void handleFastForward()}
         />
       )}
@@ -429,6 +455,7 @@ export default function FeatureDetailPage() {
               />
             </div>
 
+            {!IS_BACKEND && (
             <div className="sm:col-span-6">
               <label htmlFor="sim-mode" className="block text-xs font-medium text-slate-700 mb-1.5">
                 Test runner outcome (preview only)
@@ -445,14 +472,21 @@ export default function FeatureDetailPage() {
                 <option value="fail">Last check fails</option>
               </select>
             </div>
+            )}
           </div>
 
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || Boolean(awaitingRunner)}
             className="rounded-md bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer min-h-[44px]"
           >
-            {busy ? 'Running automated checks…' : 'Submit commit and run checks'}
+            {busy
+              ? IS_BACKEND
+                ? 'Submitting…'
+                : 'Running automated checks…'
+              : awaitingRunner
+                ? 'Tests running…'
+                : 'Submit commit and run checks'}
           </button>
         </form>
       )}
