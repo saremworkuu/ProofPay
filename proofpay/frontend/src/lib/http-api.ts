@@ -461,6 +461,32 @@ export const httpApi = {
     return mapUser(res.user);
   },
 
+  async getGitHubLinkUrl(redirectUri: string): Promise<string> {
+    const res = await request<{ url: string }>(
+      'GET',
+      `/api/auth/github/url?redirectUri=${encodeURIComponent(redirectUri)}`
+    );
+    return res.url;
+  },
+
+  async completeGitHubLink(
+    code: string,
+    state: string,
+    redirectUri?: string
+  ): Promise<UserProfile> {
+    const res = await request<{ user: Json }>('POST', '/api/auth/github/callback', {
+      code,
+      state,
+      ...(redirectUri ? { redirectUri } : {}),
+    });
+    return mapUser(res.user);
+  },
+
+  async unlinkGitHub(_wallet: string): Promise<UserProfile> {
+    const res = await request<{ user: Json }>('DELETE', '/api/auth/github');
+    return mapUser(res.user);
+  },
+
   // ----- projects -----
 
   async getProjectsForUser(_wallet?: string | null): Promise<Project[]> {

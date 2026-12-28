@@ -399,6 +399,28 @@ const mockApi = {
     return profile;
   },
 
+  async getGitHubLinkUrl(_redirectUri: string): Promise<string> {
+    throw new Error('GitHub OAuth linking requires backend mode.');
+  },
+
+  async completeGitHubLink(
+    _code: string,
+    _state: string,
+    _redirectUri?: string
+  ): Promise<UserProfile> {
+    throw new Error('GitHub OAuth linking requires backend mode.');
+  },
+
+  async unlinkGitHub(wallet: string): Promise<UserProfile> {
+    const db = readDb();
+    const key = wallet.toLowerCase();
+    const existing = db.users[key];
+    if (!existing) throw new Error('User not found.');
+    existing.githubUrl = '';
+    writeDb(db);
+    return clone(existing);
+  },
+
   async getProjectsForUser(wallet?: string | null): Promise<Project[]> {
     const db = readDb();
     if (!wallet) return db.projects;

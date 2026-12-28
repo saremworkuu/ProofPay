@@ -2,6 +2,7 @@
 
 import { Check, ExternalLink, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { IS_BACKEND } from '@/lib/config';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { Link } from '@/lib/router';
@@ -25,6 +26,7 @@ export default function ProfilePage() {
   });
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
+  const [linkingGitHub, setLinkingGitHub] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,6 +38,32 @@ export default function ProfilePage() {
       setNotifications(user.notifications);
     }
   }, [user]);
+
+  useEffect(() => {
+    if (!IS_BACKEND || !session.wallet || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('code');
+    const state = params.get('state');
+    if (!code || !state) return;
+
+    const cleanUrl = `${window.location.origin}${window.location.pathname}`;
+    window.history.replaceState({}, '', cleanUrl);
+    setLinkingGitHub(true);
+    setError(null);
+    api
+      .completeGitHubLink(code, state, cleanUrl)
+      .then(async (updated) => {
+        setGithubUrl(updated.githubUrl);
+        await refreshUser();
+        setSavedMsg(true);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Could not link GitHub account.');
+      })
+      .finally(() => {
+        setLinkingGitHub(false);
+      });
+  }, [session.wallet, refreshUser]);
 
   if (!session.wallet) {
     return (
@@ -77,6 +105,35 @@ export default function ProfilePage() {
       setError(err instanceof Error ? err.message : 'Could not save changes.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleLinkGitHub = async () => {
+    if (!session.wallet) return;
+    setError(null);
+    setLinkingGitHub(true);
+    try {
+      const redirectUri = `${window.location.origin}/profile`;
+      const url = await api.getGitHubLinkUrl(redirectUri);
+      window.location.href = url;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start GitHub linking.');
+      setLinkingGitHub(false);
+    }
+  };
+
+  const handleUnlinkGitHub = async () => {
+    if (!session.wallet) return;
+    setError(null);
+    setLinkingGitHub(true);
+    try {
+      const updated = await api.unlinkGitHub(session.wallet);
+      setGithubUrl(updated.githubUrl);
+      await refreshUser();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not unlink GitHub account.');
+    } finally {
+      setLinkingGitHub(false);
     }
   };
 
@@ -130,14 +187,37 @@ export default function ProfilePage() {
               <label htmlFor="prof-github" className="block text-sm font-medium text-slate-800 mb-1.5">
                 GitHub link
               </label>
-              <input
-                id="prof-github"
-                type="url"
-                value={githubUrl}
-                onChange={(e) => setGithubUrl(e.target.value)}
-                placeholder="https://github.com/username"
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              />
+              <div className="flex gap-2">
+                <input
+                  id="prof-github"
+                  type="url"
+                  value={githubUrl}
+                  onChange={(e) => setGithubUrl(e.target.value)}
+                  placeholder="https://github.com/username"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                />
+                {IS_BACKEND && (
+                  githubUrl ? (
+                    <button
+                      type="button"
+                      onClick={handleUnlinkGitHub}
+                      disabled={linkingGitHub}
+                      className="shrink-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {linkingGitHub ? 'Working…' : 'Unlink'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleLinkGitHub}
+                      disabled={linkingGitHub}
+                      className="shrink-0 rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {linkingGitHub ? 'Connecting…' : 'Link GitHub'}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
           </div>
 
