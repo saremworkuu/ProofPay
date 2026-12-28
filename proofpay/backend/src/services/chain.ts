@@ -1,20 +1,229 @@
 import { ethers } from 'ethers';
 
+/**
+ * Link between the backend and ProofPayEscrow.sol.
+ *
+ * When RPC_URL and a non-zero ESCROW_CONTRACT_ADDRESS are configured the
+ * backend treats the contract as the source of truth for money: it relays
+ * signed test results on-chain and refuses to mark a project Funded or a
+ * feature Paid/Refunded/Reclaimed/Disputed until the chain says so.
+ *
+ * Without them it runs in database-only demo mode (no chain checks).
+ */
+
 export const ESCROW_ABI = [
-  'function approvedReviewers(address reviewer) view returns (bool)',
-  'function paused() view returns (bool)',
   'function attester() view returns (address)',
+  'function paused() view returns (bool)',
+  'function nextProjectId() view returns (uint256)',
+  'function approvedReviewers(address reviewer) view returns (bool)',
   'function usedNonces(uint256 projectId, uint256 featureId, uint256 nonce) view returns (bool)',
+  'function getProject(uint256 projectId) view returns (tuple(address client, address developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount, uint256 settledCount, bool clientAccepted, bool developerAccepted, uint8 state))',
+  'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
+  'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
 ] as const;
 
-export function getEscrowReadContract(): ethers.Contract {
-  const rpcUrl = process.env.RPC_URL?.trim();
+/** Mirrors ProofPayEscrow.ProjectState. */
+export const CHAIN_PROJECT_STATES = ['Draft', 'Agreed', 'Funded', 'Active', 'Completed', 'Cancelled'] as const;
+/** Mirrors ProofPayEscrow.FeatureState. */
+export const CHAIN_FEATURE_STATES = [
+  'Pending',
+  'SubmittedFailed',
+  'Passed',
+  'Disputed',
+  'Paid',
+  'Refunded',
+  'Reclaimed',
+] as const;
+
+export type ChainProjectState = (typeof CHAIN_PROJECT_STATES)[number];
+export type ChainFeatureState = (typeof CHAIN_FEATURE_STATES)[number];
+
+export interface ChainProject {
+  client: string;
+  developer: string;
+  reviewer: string;
+  token: string;
+  budget: bigint;
+  featureCount: bigint;
+  state: ChainProjectState;
+}
+
+export interface ChainFeature {
+  price: bigint;
+  specHash: string;
+  latestCommitHash: string;
+  reviewWindowEndsAt: bigint;
+  state: ChainFeatureState;
+}
+
+export class ChainVerificationError extends Error {}
+
+function escrowAddress(): string | null {
   const address = process.env.ESCROW_CONTRACT_ADDRESS?.trim();
-  if (!rpcUrl || !address || !ethers.isAddress(address)) {
-    throw new Error('RPC_URL and valid ESCROW_CONTRACT_ADDRESS must be set in env.');
+  if (!address || !ethers.isAddress(address) || address === ethers.ZeroAddress) return null;
+  return ethers.getAddress(address);
+}
+
+/** True when a real contract and RPC are configured. */
+export function isChainEnabled(): boolean {
+  return Boolean(process.env.RPC_URL?.trim() && escrowAddress());
+}
+
+let cachedProvider: ethers.JsonRpcProvider | null = null;
+function provider(): ethers.JsonRpcProvider {
+  if (!cachedProvider) {
+    const rpcUrl = process.env.RPC_URL?.trim();
+    if (!rpcUrl) throw new Error('RPC_URL must be set in env.');
+    cachedProvider = new ethers.JsonRpcProvider(rpcUrl, Number(process.env.CHAIN_ID ?? 11155111), {
+      staticNetwork: true,
+      // No 250 ms call cache: back-to-back relays must see fresh nonces.
+      cacheTimeout: -1,
+    });
   }
-  const provider = new ethers.JsonRpcProvider(rpcUrl);
-  return new ethers.Contract(address, ESCROW_ABI, provider);
+  return cachedProvider;
+}
+
+export function getEscrowReadContract(): ethers.Contract {
+  const address = escrowAddress();
+  if (!address) throw new Error('A valid non-zero ESCROW_CONTRACT_ADDRESS must be set in env.');
+  return new ethers.Contract(address, ESCROW_ABI, provider());
+}
+
+/**
+ * Wallet that pays gas to relay attestations. submitTestResult can be called by
+ * anyone (the signature is what's trusted), so this may be a separate low-value
+ * hot wallet. Falls back to the attester key for the MVP.
+ */
+function relayerWallet(): ethers.Wallet {
+  const key = (process.env.RELAYER_PRIVATE_KEY || process.env.ATTESTER_PRIVATE_KEY)?.trim();
+  if (!key) throw new Error('RELAYER_PRIVATE_KEY or ATTESTER_PRIVATE_KEY must be set to relay results.');
+  return new ethers.Wallet(key, provider());
+}
+
+export async function readChainProject(onChainProjectId: string | bigint): Promise<ChainProject> {
+  const p = await getEscrowReadContract().getProject(BigInt(onChainProjectId));
+  return {
+    client: ethers.getAddress(p.client),
+    developer: ethers.getAddress(p.developer),
+    reviewer: ethers.getAddress(p.reviewer),
+    token: ethers.getAddress(p.token),
+    budget: p.budget,
+    featureCount: p.featureCount,
+    state: CHAIN_PROJECT_STATES[Number(p.state)],
+  };
+}
+
+export async function readChainFeature(
+  onChainProjectId: string | bigint,
+  featureIndex: number | bigint
+): Promise<ChainFeature> {
+  const f = await getEscrowReadContract().getFeature(BigInt(onChainProjectId), BigInt(featureIndex));
+  return {
+    price: f.price,
+    specHash: f.specHash,
+    latestCommitHash: f.latestCommitHash,
+    reviewWindowEndsAt: f.reviewWindowEndsAt,
+    state: CHAIN_FEATURE_STATES[Number(f.state)],
+  };
+}
+
+/** Confirms a client-supplied transaction succeeded and was sent to the escrow contract. */
+export async function assertEscrowTxSucceeded(txHash: string): Promise<void> {
+  const receipt = await provider().getTransactionReceipt(txHash);
+  if (!receipt) throw new ChainVerificationError('Transaction is not mined yet. Try again shortly.');
+  if (receipt.status !== 1) throw new ChainVerificationError('Transaction reverted on-chain.');
+  if (!receipt.to || ethers.getAddress(receipt.to) !== escrowAddress()) {
+    throw new ChainVerificationError('Transaction was not sent to the ProofPay escrow contract.');
+  }
+}
+
+/**
+ * Checks that the on-chain project is the same agreement as the database one:
+ * same parties and the same per-feature spec hashes (SRS FR-2.6, FR-3.2).
+ */
+export function compareAgreement(
+  chain: ChainProject,
+  chainSpecHashes: string[],
+  db: {
+    clientWallet: string;
+    developerWallet: string;
+    reviewerWallet: string;
+    featureSpecHashes: string[];
+  }
+): string | null {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (!same(chain.client, db.clientWallet)) return 'On-chain client does not match the agreement.';
+  if (!same(chain.developer, db.developerWallet)) return 'On-chain developer does not match the agreement.';
+  if (!same(chain.reviewer, db.reviewerWallet)) return 'On-chain reviewer does not match the agreement.';
+  if (Number(chain.featureCount) !== db.featureSpecHashes.length || chainSpecHashes.length !== db.featureSpecHashes.length) {
+    return 'On-chain feature count does not match the agreement.';
+  }
+  for (let i = 0; i < db.featureSpecHashes.length; i++) {
+    if (!same(chainSpecHashes[i], db.featureSpecHashes[i])) {
+      return `On-chain spec hash for feature ${i + 1} does not match the locked agreement.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Throws unless the on-chain feature is in one of the expected states. Used
+ * before mirroring a settlement into the database.
+ */
+export async function assertChainFeatureState(
+  onChainProjectId: string | null,
+  featureIndex: number,
+  expected: ChainFeatureState[]
+): Promise<void> {
+  if (!onChainProjectId) {
+    throw new ChainVerificationError('Project is not linked to an on-chain project id.');
+  }
+  const f = await readChainFeature(onChainProjectId, featureIndex);
+  if (!expected.includes(f.state)) {
+    throw new ChainVerificationError(
+      `On-chain feature is ${f.state}; expected ${expected.join(' or ')}. Send the transaction first.`
+    );
+  }
+}
+
+export interface RelayResult {
+  txHash: string | null;
+  alreadyRecorded: boolean;
+}
+
+/**
+ * Submits a signed TestResult to the contract (SRS FR-4.5) and waits for it to
+ * be mined. Idempotent: if the nonce is already used the result is already
+ * on-chain (e.g. an earlier attempt's response was lost), so it is not resent.
+ */
+export async function relayTestResult(input: {
+  onChainProjectId: bigint;
+  featureIndex: bigint;
+  commitBytes32: string;
+  passed: boolean;
+  nonce: bigint;
+  sigDeadline: bigint;
+  signature: string;
+}): Promise<RelayResult> {
+  const escrow = getEscrowReadContract();
+  const used: boolean = await escrow.usedNonces(input.onChainProjectId, input.featureIndex, input.nonce);
+  if (used) return { txHash: null, alreadyRecorded: true };
+
+  const writable = escrow.connect(relayerWallet()) as ethers.Contract;
+  const tx = await writable.submitTestResult(
+    input.onChainProjectId,
+    input.featureIndex,
+    input.commitBytes32,
+    input.passed,
+    input.nonce,
+    input.sigDeadline,
+    input.signature
+  );
+  const receipt = await tx.wait(1);
+  if (!receipt || receipt.status !== 1) {
+    throw new ChainVerificationError('submitTestResult reverted on-chain.');
+  }
+  return { txHash: tx.hash as string, alreadyRecorded: false };
 }
 
 export function computeFeatureSpecHash(input: {

@@ -8,6 +8,12 @@ import {
   verifyRunnerSecret,
 } from '../services/github';
 import { validateRunnerReport } from '../services/report-validation';
+import {
+  assertChainFeatureState,
+  assertEscrowTxSucceeded,
+  isChainEnabled,
+  relayTestResult,
+} from '../services/chain';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -247,6 +253,31 @@ featuresRouter.post(
       sigDeadline,
     });
 
+    // Put the signed result on-chain before recording it, so the database never
+    // shows Passed for a feature the contract still sees as Pending (FR-4.5).
+    let relayTxHash: string | null = null;
+    if (isChainEnabled()) {
+      try {
+        const relay = await relayTestResult({
+          onChainProjectId: BigInt(project.onChainProjectId),
+          featureIndex: BigInt(feature.order - 1),
+          commitBytes32,
+          passed: overallPassed,
+          nonce,
+          sigDeadline,
+          signature,
+        });
+        relayTxHash = relay.txHash;
+      } catch (err) {
+        // 502 so the runner retries; same nonce, so a retry can never double-record.
+        throw new AppError(
+          502,
+          `Could not record the result on-chain: ${err instanceof Error ? err.message : String(err)}`,
+          'RELAY_FAILED'
+        );
+      }
+    }
+
     const reviewWindowEndsAt = overallPassed
       ? new Date(Date.now() + project.reviewWindowDays * DAY_MS)
       : null;
@@ -263,6 +294,7 @@ featuresRouter.post(
           nonce,
           sigDeadline,
           attesterSignature: signature,
+          relayTxHash,
         },
       });
 
@@ -303,6 +335,7 @@ featuresRouter.post(
         signature,
         nonce: nonce.toString(),
         sigDeadline: sigDeadline.toString(),
+        relayTxHash,
       },
     });
   })
@@ -346,6 +379,11 @@ featuresRouter.post(
         : null;
     if (txHash && !TX_HASH_RE.test(txHash)) {
       throw new AppError(400, 'Invalid settlement transaction hash.');
+    }
+    if (isChainEnabled()) {
+      if (!txHash) throw new AppError(400, 'Provide the release transaction hash.');
+      await assertEscrowTxSucceeded(txHash);
+      await assertChainFeatureState(project.onChainProjectId, feature.order - 1, ['Paid']);
     }
 
     const updated = await prisma.feature.update({
@@ -404,6 +442,11 @@ featuresRouter.post(
         : null;
     if (txHash && !TX_HASH_RE.test(txHash)) {
       throw new AppError(400, 'Invalid reclaim transaction hash.');
+    }
+    if (isChainEnabled()) {
+      if (!txHash) throw new AppError(400, 'Provide the reclaim transaction hash.');
+      await assertEscrowTxSucceeded(txHash);
+      await assertChainFeatureState(project.onChainProjectId, feature.order - 1, ['Reclaimed']);
     }
 
     const updated = await prisma.feature.update({

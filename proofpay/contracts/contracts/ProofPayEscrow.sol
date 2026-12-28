@@ -100,6 +100,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     error NonceAlreadyUsed();
     error InvalidAttestationSignature();
     error ReviewWindowStillOpen(uint256 endsAt);
+    error ReviewWindowClosed(uint256 endedAt);
     error GracePeriodNotElapsed(uint256 reclaimableAt);
     error InvalidCheckHash();
 
@@ -405,9 +406,10 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         IERC20(p.token).safeTransfer(p.developer, f.price);
     }
 
+    /// @notice After the review window ends with no dispute, ANYONE may trigger release
+    /// (SRS FR-5.3). Funds can only ever go to the project's developer.
     function releaseAfterWindow(uint256 projectId, uint256 featureId) external nonReentrant {
         Project storage p = _getProject(projectId);
-        if (msg.sender != p.developer) revert UnauthorizedRole();
 
         Feature storage f = _getFeature(p, projectId, featureId);
         if (f.state != FeatureState.Passed) revert InvalidFeatureState(f.state);
@@ -458,6 +460,11 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         Feature storage f = _getFeature(p, projectId, featureId);
         if (f.state != FeatureState.Passed && f.state != FeatureState.SubmittedFailed) {
             revert InvalidFeatureState(f.state);
+        }
+        // A passed feature can only be disputed while its review window is open,
+        // otherwise a client could block an earned payment indefinitely (SRS FR-5.4, FR-7.1).
+        if (f.state == FeatureState.Passed && block.timestamp >= f.reviewWindowEndsAt) {
+            revert ReviewWindowClosed(f.reviewWindowEndsAt);
         }
 
         f.state = FeatureState.Disputed;

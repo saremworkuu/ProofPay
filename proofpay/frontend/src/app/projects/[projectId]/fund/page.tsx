@@ -10,7 +10,6 @@ import {
   encodeEscrowCall,
   formatTokenAmount,
   shortenTxHash,
-  toTestnetUnits,
 } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
 import { Link, useRouter } from '@/lib/router';
@@ -62,8 +61,7 @@ export default function FundProjectPage() {
   const isClient =
     session.wallet?.toLowerCase() === project.clientWallet.toLowerCase();
   const totalBudget = getProjectBudget(project);
-  const rawUnits = toTestnetUnits(totalBudget);
-  const calldataPreview = encodeEscrowCall('fundProject', [1, rawUnits]);
+  const calldataPreview = encodeEscrowCall('fundProject', [1]);
 
   const handleDeposit = async () => {
     if (!session.wallet) return;

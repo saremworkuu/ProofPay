@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
 import { isValidRepoUrl } from '../services/github';
+import { assertChainFeatureState, assertEscrowTxSucceeded, isChainEnabled } from '../services/chain';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -84,7 +85,27 @@ disputesRouter.post(
       );
     }
 
+    // Mirrors the contract: a passed feature is only disputable inside its review window (FR-5.4).
+    if (
+      feature.state === 'Passed' &&
+      feature.reviewWindowEndsAt &&
+      Date.now() >= feature.reviewWindowEndsAt.getTime()
+    ) {
+      throw new AppError(409, 'The review window has ended; this feature can no longer be disputed.', 'REVIEW_WINDOW_CLOSED');
+    }
+
     const checkIdHash = ethers.id(matchedCheck.name);
+
+    const openTxHash =
+      typeof body.txHash === 'string' && body.txHash.trim() ? body.txHash.trim() : null;
+    if (openTxHash && !TX_HASH_RE.test(openTxHash)) {
+      throw new AppError(400, 'Invalid dispute transaction hash.');
+    }
+    if (isChainEnabled()) {
+      if (!openTxHash) throw new AppError(400, 'Provide the openDispute transaction hash.');
+      await assertEscrowTxSucceeded(openTxHash);
+      await assertChainFeatureState(project.onChainProjectId, feature.order - 1, ['Disputed']);
+    }
 
     const dispute = await prisma.$transaction(async (tx) => {
       await tx.feature.update({
@@ -245,6 +266,21 @@ disputesRouter.post(
     }
 
     const payDev = decision === 'pay_developer';
+    if (isChainEnabled()) {
+      if (!txHash) throw new AppError(400, 'Provide the resolveDispute transaction hash.');
+      const disputedFeature = await prisma.feature.findUnique({
+        where: { id: dispute.featureId },
+        include: { project: { select: { onChainProjectId: true } } },
+      });
+      if (!disputedFeature) throw new AppError(404, 'Feature not found.');
+      await assertEscrowTxSucceeded(txHash);
+      // The on-chain outcome must be the decision being recorded.
+      await assertChainFeatureState(
+        disputedFeature.project.onChainProjectId,
+        disputedFeature.order - 1,
+        [payDev ? 'Paid' : 'Refunded']
+      );
+    }
     const nextStatus = payDev ? 'ResolvedPayDeveloper' : 'ResolvedRefundClient';
     const nextFeatureState = payDev ? 'Paid' : 'Refunded';
 

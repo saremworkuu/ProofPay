@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { Prisma } from '@prisma/client';
+import { ChainVerificationError } from '../services/chain';
 
 export class AppError extends Error {
   public readonly statusCode: number;
@@ -33,6 +34,11 @@ export function errorHandler(
       error: err.message,
       code: err.code,
     });
+    return;
+  }
+
+  if (err instanceof ChainVerificationError) {
+    res.status(409).json({ error: err.message, code: 'CHAIN_STATE_MISMATCH' });
     return;
   }
 

@@ -2,7 +2,14 @@ import { Router } from 'express';
 import { Prisma } from '@prisma/client';
 import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
-import { computeFeatureSpecHash } from '../services/chain';
+import {
+  assertEscrowTxSucceeded,
+  compareAgreement,
+  computeFeatureSpecHash,
+  isChainEnabled,
+  readChainFeature,
+  readChainProject,
+} from '../services/chain';
 import { isValidRepoUrl } from '../services/github';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
@@ -531,6 +538,38 @@ projectsRouter.post(
       /^\d+$/.test(req.body.onChainProjectId.trim())
         ? req.body.onChainProjectId.trim()
         : project.onChainProjectId;
+
+    // FR-3.2: work starts only once the contract shows full funding, for the
+    // same agreement (parties and per-feature spec hashes) that was locked here.
+    if (isChainEnabled()) {
+      if (!onChainProjectId) {
+        throw new AppError(400, 'Provide the onChainProjectId returned by createProject.');
+      }
+      await assertEscrowTxSucceeded(txHash);
+      const full = await prisma.project.findUniqueOrThrow({
+        where: { id: project.id },
+        include: {
+          client: { select: { wallet: true } },
+          developer: { select: { wallet: true } },
+          reviewer: { select: { wallet: true } },
+          features: { orderBy: { order: 'asc' }, select: { specHash: true } },
+        },
+      });
+      const chainProject = await readChainProject(onChainProjectId);
+      if (chainProject.state !== 'Funded' && chainProject.state !== 'Active') {
+        throw new AppError(409, `On-chain project is ${chainProject.state}, not Funded.`, 'CHAIN_STATE_MISMATCH');
+      }
+      const chainSpecHashes = await Promise.all(
+        full.features.map((_, i) => readChainFeature(onChainProjectId, i).then((f) => f.specHash))
+      );
+      const mismatch = compareAgreement(chainProject, chainSpecHashes, {
+        clientWallet: full.client.wallet,
+        developerWallet: full.developer.wallet,
+        reviewerWallet: full.reviewer.wallet,
+        featureSpecHashes: full.features.map((f) => f.specHash),
+      });
+      if (mismatch) throw new AppError(409, mismatch, 'AGREEMENT_MISMATCH');
+    }
 
     const updated = await prisma.project.update({
       where: { id: project.id },

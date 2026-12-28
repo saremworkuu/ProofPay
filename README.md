@@ -8,7 +8,7 @@ All source code lives inside [`proofpay/`](./proofpay/):
 
 - `proofpay/frontend/` — Next.js 15 (App Router), TypeScript, Tailwind CSS v4, `ethers.js` (14 routes + `/images/...` assets)
 - `proofpay/backend/` — Node.js, Express, TypeScript, Prisma, PostgreSQL (wallet sign-in, RBAC, REST API, EIP-712 attester signer)
-- `proofpay/contracts/` — Solidity, Hardhat, OpenZeppelin (`ProofPayEscrow.sol`, `MockERC20.sol`, deploy script, 14 unit tests)
+- `proofpay/contracts/` — Solidity, Hardhat, OpenZeppelin (`ProofPayEscrow.sol`, `MockERC20.sol`, deploy script, 16 unit tests)
 - `proofpay/test-runner/` — GitHub Actions automated test runner workflow and scripts
 - `proofpay/docs/` — Specification documents (`SRS.pdf`), architecture notes, and deployment records
 

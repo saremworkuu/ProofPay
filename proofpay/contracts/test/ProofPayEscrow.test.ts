@@ -437,4 +437,44 @@ describe("ProofPayEscrow", function () {
       expect((await escrow.getProject(projectId)).state).to.equal(4); // Completed
     });
   });
+  describe("SRS conformance", function () {
+    it("lets anyone trigger release after the review window, paying only the developer (FR-5.3, AT-5)", async function () {
+      const { escrow, attester, developer, stranger, token, signTestResult, createAgreedFundedProject } =
+        await deployFixture();
+      const { projectId, p1 } = await createAgreedFundedProject(2);
+      const expiry = BigInt((await time.latest()) + DAY);
+      const sig = await signTestResult(attester, projectId, 0n, ethers.id("f0"), true, 1n, expiry);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), true, 1n, expiry, sig);
+
+      await expect(
+        escrow.connect(stranger).releaseAfterWindow(projectId, 0n)
+      ).to.be.revertedWithCustomError(escrow, "ReviewWindowStillOpen");
+
+      await time.increase(FIVE_DAYS + 1);
+      await expect(
+        escrow.connect(stranger).releaseAfterWindow(projectId, 0n)
+      ).to.changeTokenBalances(token, [escrow, developer, stranger], [-p1, p1, 0n]);
+    });
+
+    it("only allows disputing a passed feature while its review window is open (FR-5.4, FR-7.1)", async function () {
+      const { escrow, attester, client, signTestResult, createAgreedFundedProject } = await deployFixture();
+      const { projectId } = await createAgreedFundedProject(2);
+      const expiry = BigInt((await time.latest()) + DAY);
+      for (const fid of [0n, 1n]) {
+        const sig = await signTestResult(attester, projectId, fid, ethers.id(`f${fid}`), true, 1n, expiry);
+        await escrow.submitTestResult(projectId, fid, ethers.id(`f${fid}`), true, 1n, expiry, sig);
+      }
+
+      await time.increase(FIVE_DAYS - 60);
+      await expect(escrow.connect(client).openDispute(projectId, 0n, ethers.id("check"))).to.emit(
+        escrow,
+        "DisputeOpened"
+      );
+
+      await time.increase(120);
+      await expect(
+        escrow.connect(client).openDispute(projectId, 1n, ethers.id("check"))
+      ).to.be.revertedWithCustomError(escrow, "ReviewWindowClosed");
+    });
+  });
 });
