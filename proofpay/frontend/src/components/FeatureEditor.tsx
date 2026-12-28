@@ -129,10 +129,11 @@ export function FeatureEditor({
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
               <div className="sm:col-span-6">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label htmlFor={`feat-${fIdx}-title`} className="block text-xs font-medium text-slate-700 mb-1.5">
                   Feature title
                 </label>
                 <input
+                  id={`feat-${fIdx}-title`}
                   type="text"
                   required
                   disabled={locked}
@@ -144,10 +145,11 @@ export function FeatureEditor({
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label htmlFor={`feat-${fIdx}-price`} className="block text-xs font-medium text-slate-700 mb-1.5">
                   Price ({tokenSymbol})
                 </label>
                 <input
+                  id={`feat-${fIdx}-price`}
                   type="number"
                   min={1}
                   step="1"
@@ -162,10 +164,11 @@ export function FeatureEditor({
               </div>
 
               <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label htmlFor={`feat-${fIdx}-deadline`} className="block text-xs font-medium text-slate-700 mb-1.5">
                   Deadline
                 </label>
                 <input
+                  id={`feat-${fIdx}-deadline`}
                   type="date"
                   required
                   disabled={locked}
@@ -178,10 +181,11 @@ export function FeatureEditor({
               </div>
 
               <div className="sm:col-span-12">
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                <label htmlFor={`feat-${fIdx}-description`} className="block text-xs font-medium text-slate-700 mb-1.5">
                   Plain-language description
                 </label>
                 <textarea
+                  id={`feat-${fIdx}-description`}
                   rows={2}
                   required
                   disabled={locked}

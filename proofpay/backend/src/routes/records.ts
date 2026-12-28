@@ -143,7 +143,7 @@ recordsRouter.get(
       prisma.project.count({ where: { ...involved, state: { in: ['Funded', 'Active'] } } }),
       prisma.dispute.findMany({
         where: {
-          status: { not: 'Open' },
+          status: { in: ['ResolvedPayDeveloper', 'ResolvedRefundClient'] },
           project: { OR: [{ clientId: user.id }, { developerId: user.id }] },
         },
         select: { status: true, project: { select: { developerId: true } } },

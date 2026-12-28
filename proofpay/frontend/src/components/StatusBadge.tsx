@@ -40,6 +40,7 @@ const STATUS_MAP: Record<AnyStatus, StyleConfig> = {
   [FeatureState.Paid]: { text: 'text-emerald-700', label: 'Paid', icon: 'check' },
   [FeatureState.Refunded]: { text: 'text-red-700', label: 'Refunded', icon: 'refund' },
   [FeatureState.Reclaimed]: { text: 'text-amber-700', label: 'Reclaimed', icon: 'refund' },
+  [FeatureState.Cancelled]: { text: 'text-slate-600', label: 'Closed early', icon: 'x' },
 
   // Dispute states
   [DisputeStatus.Open]: { text: 'text-red-700', label: 'Open', icon: 'scale' },
@@ -52,6 +53,11 @@ const STATUS_MAP: Record<AnyStatus, StyleConfig> = {
     text: 'text-amber-700',
     label: 'Refunded client',
     icon: 'refund',
+  },
+  [DisputeStatus.ClosedByMutualCancel]: {
+    text: 'text-slate-600',
+    label: 'Closed (project ended early)',
+    icon: 'x',
   },
 };
 

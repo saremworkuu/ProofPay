@@ -31,12 +31,14 @@ enum FeatureState {
   Paid
   Refunded
   Reclaimed
+  Cancelled
 }
 
 enum DisputeStatus {
   Open
   ResolvedPayDeveloper
   ResolvedRefundClient
+  ClosedByMutualCancel
 }
 
 model User {
@@ -98,6 +100,14 @@ model Project {
   developerAccepted Boolean      @default(false)
   fundingTxHash     String?
   fundedAt          DateTime?
+
+  // Mutual early cancel (SRS FR-6.3): the open offer, then the accepted split.
+  cancelProposedById    String?
+  cancelDeveloperAmount Decimal?  @db.Decimal(18, 6)
+  cancelLockedAmount    Decimal?  @db.Decimal(18, 6)
+  cancelProposedAt      DateTime?
+  cancelTxHash          String?
+  cancelledAt           DateTime?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 

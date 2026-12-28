@@ -46,6 +46,9 @@ const ESCROW_ABI = [
   'function approveAndRelease(uint256 projectId, uint256 featureId)',
   'function openDispute(uint256 projectId, uint256 featureId, bytes32 checkIdHash)',
   'function resolveDispute(uint256 projectId, uint256 featureId, bool payDeveloper)',
+  'function proposeMutualCancel(uint256 projectId, uint256 developerAmount)',
+  'function acceptMutualCancel(uint256 projectId, uint256 developerAmount)',
+  'function getProject(uint256 projectId) view returns (tuple(address client, address developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount, uint256 settledCount, bool clientAccepted, bool developerAccepted, uint8 state))',
   'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
   'event ProjectCreated(uint256 indexed projectId, address indexed client, address indexed developer, address reviewer, address token, uint256 budget, uint256 reviewWindow, uint256 featureCount)',
 ];
@@ -54,7 +57,7 @@ const TOKEN_ABI = [
   'function approve(address spender, uint256 amount) returns (bool)',
   'function balanceOf(address owner) view returns (uint256)',
 ];
-const FEATURE_STATES = ['Pending', 'SubmittedFailed', 'Passed', 'Disputed', 'Paid', 'Refunded', 'Reclaimed'];
+const FEATURE_STATES = ['Pending', 'SubmittedFailed', 'Passed', 'Disputed', 'Paid', 'Refunded', 'Reclaimed', 'Cancelled'];
 
 let step = 0;
 const say = (msg: string) => console.log(`\n${++step}. ${msg}`);
@@ -362,6 +365,67 @@ async function main() {
     JSON.stringify(clientDelta) === JSON.stringify({ projectsFunded: 1, featuresPaidOnTime: 2, disputesOpened: 1, disputesLost: 1 }),
     `FR-8.2: contract recorded the client's 1 funded, 2 paid on time, 1 dispute opened and lost (${JSON.stringify(clientDelta)})`
   );
+
+  say('A second project ends early by mutual agreement (FR-6.3)');
+  const { project: p2 } = await api('client', 'POST', '/api/projects', {
+    title: 'Shop newsletter',
+    summary: 'Signup form and a weekly email, cancelled early when plans change.',
+    repoUrl: REPO_URL,
+    developerWallet: addr.developer,
+    reviewerWallet: addr.reviewer,
+    reviewWindowDays: 5,
+    budget: '150',
+    features: [
+      feature('Newsletter signup form', 50, [['Register works', 'register.test.js']]),
+      feature('Weekly email', 100, [['Login works', 'login.test.js']]),
+    ],
+  });
+  const { project: p2Agreed } = await api('developer', 'POST', `/api/projects/${p2.id}/accept`);
+  const p2Features = p2Agreed.features as Array<{ price: string; deadline: string; specHash: string }>;
+  const p2Create = await escrowAs('client').createProject(
+    addr.developer, addr.reviewer, TOKEN, units(150), 5n * 86_400n,
+    p2Features.map((f) => ({ price: units(Number(f.price)), deadline: BigInt(Math.floor(new Date(f.deadline).getTime() / 1000)), specHash: f.specHash }))
+  );
+  const p2Receipt = await p2Create.wait();
+  const p2ChainId = p2Receipt!.logs.map((l: ethers.Log) => { try { return iface.parseLog(l); } catch { return null; } })
+    .find((l: ethers.LogDescription | null) => l?.name === 'ProjectCreated')!.args.projectId.toString();
+  await api('client', 'POST', `/api/projects/${p2.id}/link-chain`, { onChainProjectId: p2ChainId, txHash: p2Create.hash });
+  await tx(escrowAs('developer').acceptProject(BigInt(p2ChainId)));
+  await tx(tokenAs('client').mint(addr.client, units(150)));
+  await tx(tokenAs('client').approve(ESCROW, units(150)));
+  const p2Fund = await tx(escrowAs('client').fundProject(BigInt(p2ChainId)));
+  await api('client', 'POST', `/api/projects/${p2.id}/fund`, { fundingTxHash: p2Fund, lockedAmount: '150', onChainProjectId: p2ChainId });
+  ok(true, 'second project funded with 150');
+
+  const devBeforeCancel: bigint = await tokenAs('client').balanceOf(addr.developer);
+  const clientBeforeCancel: bigint = await tokenAs('client').balanceOf(addr.client);
+  await api('developer', 'POST', `/api/projects/${p2.id}/mutual-cancel`, { developerAmount: '40' }).then(
+    () => { throw new Error('offer accepted without an on-chain transaction'); },
+    (err: Error) => ok(/400/.test(err.message), 'backend refuses an offer that was not made on-chain')
+  );
+  const offerTx = await tx(escrowAs('developer').proposeMutualCancel(BigInt(p2ChainId), units(40)));
+  const { project: offered } = await api('developer', 'POST', `/api/projects/${p2.id}/mutual-cancel`, { developerAmount: '40', txHash: offerTx });
+  ok(offered.cancelProposal?.proposedBy === 'developer' && offered.cancelProposal?.developerAmount === '40',
+    'developer offered: 40 to the developer, 110 back to the client (backend checked the on-chain offer)');
+  await api('client', 'POST', `/api/projects/${p2.id}/mutual-cancel`, { developerAmount: '60', txHash: offerTx }).then(
+    () => { throw new Error('a different split was accepted against the on-chain offer'); },
+    (err: Error) => ok(/409/.test(err.message), 'a split that differs from the on-chain offer is refused')
+  );
+  const acceptTx = await tx(escrowAs('client').acceptMutualCancel(BigInt(p2ChainId), units(40)));
+  const { project: ended } = await api('client', 'POST', `/api/projects/${p2.id}/mutual-cancel/accept`, { txHash: acceptTx });
+  const chainP2 = await new ethers.Contract(ESCROW, ESCROW_ABI, provider).getProject(BigInt(p2ChainId));
+  ok(ended.state === 'Cancelled' && Number(chainP2.state) === 5, 'project Cancelled in the database and on-chain');
+  ok(
+    ended.features.every((f: { state: string }) => f.state === 'Cancelled') &&
+      (await chainFeatureState(p2ChainId, 0)) === 'Cancelled' && (await chainFeatureState(p2ChainId, 1)) === 'Cancelled',
+    'both unfinished features closed'
+  );
+  ok(
+    (await tokenAs('client').balanceOf(addr.developer)) - devBeforeCancel === units(40) &&
+      (await tokenAs('client').balanceOf(addr.client)) - clientBeforeCancel === units(110),
+    'contract paid exactly 40 to the developer and 110 back to the client'
+  );
+  ok((await tokenAs('client').balanceOf(ESCROW)) === escrowStart, 'escrow back to its starting balance again');
 
   console.log('\nEND-TO-END STORY PASSED');
 }

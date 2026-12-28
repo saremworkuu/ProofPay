@@ -170,6 +170,24 @@ export async function reclaimOverdueOnChain(wallet: string, onChainProjectId: st
   return send('Reclaiming funds', () => escrow.reclaimOverdue(BigInt(onChainProjectId), BigInt(featureIndex)));
 }
 
+/** Mutual early cancel (FR-6.3): offer, withdraw and accept a split of the locked funds. */
+export async function proposeMutualCancelOnChain(wallet: string, onChainProjectId: string, developerAmount: number) {
+  const escrow = await escrowFor(wallet);
+  const units = await toTokenUnits(developerAmount);
+  return send('Offering the split', () => escrow.proposeMutualCancel(BigInt(onChainProjectId), units));
+}
+
+export async function withdrawMutualCancelOnChain(wallet: string, onChainProjectId: string) {
+  const escrow = await escrowFor(wallet);
+  return send('Withdrawing the offer', () => escrow.withdrawMutualCancel(BigInt(onChainProjectId)));
+}
+
+export async function acceptMutualCancelOnChain(wallet: string, onChainProjectId: string, developerAmount: number) {
+  const escrow = await escrowFor(wallet);
+  const units = await toTokenUnits(developerAmount);
+  return send('Accepting the split', () => escrow.acceptMutualCancel(BigInt(onChainProjectId), units));
+}
+
 /** checkIdHash matches the backend: keccak256 of the locked check name. */
 export async function openDisputeOnChain(
   wallet: string,

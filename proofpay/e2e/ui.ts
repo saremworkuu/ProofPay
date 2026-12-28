@@ -156,6 +156,14 @@ async function main() {
     await client.fill('#proj-dev', DEVELOPER);
     await client.getByLabel('Check 1 name').fill('Cart total is correct');
     await client.getByLabel('Check 1 command').fill('node tests/cart-total.test.js');
+    // A second feature (default price 300) stays locked after the first is paid, for the early-cancel step.
+    await client.getByRole('button', { name: 'Add another feature' }).click();
+    await client.fill('#feat-1-title', 'Order confirmation email');
+    await client.fill('#feat-1-description', 'Customers get an email after ordering.');
+    await client.getByLabel('Check 1 name').nth(1).fill('Order email is sent');
+    await client.getByLabel('Check 1 description').nth(1).fill('An email goes out after each order.');
+    await client.getByLabel('Check 1 command').nth(1).fill('node tests/order-email.test.js');
+    await client.fill('#proj-budget', '750');
     await shot(client, 'create-project-form');
     await client.getByRole('button', { name: 'Create project draft' }).click();
     await client.waitForURL(/\/projects\/(?!new)[^/]+$/, { timeout: 20_000 });
@@ -218,7 +226,31 @@ async function main() {
     if (devAfter - devBefore !== ethers.parseUnits('450', 6)) throw new Error('FAILED: developer was not paid exactly 450 on-chain');
     ok('developer wallet received exactly 450 tUSDC on-chain');
 
-    console.log('\n8. Public record page');
+    console.log('\n8. Both sides end the project early with a split of what is still locked (FR-6.3)');
+    const balance = (who: string): Promise<bigint> =>
+      new ethers.Contract(TOKEN, ['function balanceOf(address) view returns (uint256)'], new ethers.JsonRpcProvider(RPC)).balanceOf(who);
+    const [devPre, clientPre] = [await balance(DEVELOPER), await balance(CLIENT)];
+    await developer.goto(`${WEB}/projects/${projectId}`);
+    await developer.getByRole('button', { name: 'Offer a split' }).click();
+    await developer.fill('#cancel-dev-amount', '120');
+    await expectText(developer, 'The client gets back 180');
+    await developer.getByRole('button', { name: 'Offer this split' }).click();
+    await expectText(developer, 'Offer sent', 60_000);
+    await shot(developer, 'cancel-offered');
+    ok('developer offered 120 of the 300 still locked (wallet transaction, checked by the backend)');
+    await client.goto(`${WEB}/projects/${projectId}`);
+    await expectText(client, 'The developer offers to end the project now');
+    await client.getByRole('button', { name: 'Accept this split' }).click();
+    await client.getByRole('button', { name: 'Yes, accept and end the project' }).click();
+    await expectText(client, 'Ended early by agreement', 60_000);
+    await shot(client, 'cancel-accepted');
+    const [devPost, clientPost] = [await balance(DEVELOPER), await balance(CLIENT)];
+    if (devPost - devPre !== ethers.parseUnits('120', 6) || clientPost - clientPre !== ethers.parseUnits('180', 6)) {
+      throw new Error(`FAILED: split paid ${devPost - devPre} / ${clientPost - clientPre} base units, expected 120 / 180 tUSDC`);
+    }
+    ok('client accepted; the contract paid 120 to the developer and 180 back to the client; the paid feature is untouched');
+
+    console.log('\n9. Public record page');
     await client.goto(`${WEB}/records/${DEVELOPER}`);
     await expectText(client, 'Yonas Bekele');
     await expectText(client, 'Recorded on the blockchain');

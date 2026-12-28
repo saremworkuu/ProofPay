@@ -16,6 +16,9 @@ import {
   openDisputeOnChain,
   readChainProjectState,
   reclaimOverdueOnChain,
+  proposeMutualCancelOnChain,
+  withdrawMutualCancelOnChain,
+  acceptMutualCancelOnChain,
   releaseAfterWindowOnChain,
   resolveDisputeOnChain,
   setPausedOnChain,
@@ -122,12 +125,14 @@ const FEATURE_STATES: Record<string, FeatureState> = {
   Paid: FeatureState.Paid,
   Refunded: FeatureState.Refunded,
   Reclaimed: FeatureState.Reclaimed,
+  Cancelled: FeatureState.Cancelled,
 };
 
 const DISPUTE_STATUSES: Record<string, DisputeStatus> = {
   Open: DisputeStatus.Open,
   ResolvedPayDeveloper: DisputeStatus.ResolvedPayDeveloper,
   ResolvedRefundClient: DisputeStatus.ResolvedRefundClient,
+  ClosedByMutualCancel: DisputeStatus.ClosedByMutualCancel,
 };
 
 const iso = (v: unknown): string | undefined => (v ? new Date(v as string).toISOString() : undefined);
@@ -235,6 +240,16 @@ export function mapProject(p: Json): Project {
       })
     ),
     onChainProjectId: p.onChainProjectId ?? undefined,
+    cancelProposal: p.cancelProposal
+      ? {
+          proposedBy: p.cancelProposal.proposedBy,
+          developerAmount: Number(p.cancelProposal.developerAmount),
+          lockedAmount: Number(p.cancelProposal.lockedAmount ?? 0),
+          proposedAt: iso(p.cancelProposal.proposedAt)!,
+          acceptedAt: iso(p.cancelProposal.acceptedAt),
+          txHash: p.cancelProposal.txHash ?? undefined,
+        }
+      : null,
   };
 }
 
@@ -624,6 +639,35 @@ export const httpApi = {
       : undefined;
     await request('POST', `/api/projects/${projectId}/features/${featureId}/reclaim`, txHash ? { txHash } : {});
     return findFeature(await loadProject(projectId), featureId);
+  },
+
+  // ----- mutual early cancel (FR-6.3) -----
+
+  async proposeMutualCancel(actorWallet: string, projectId: string, developerAmount: number): Promise<Project> {
+    const project = await loadProject(projectId);
+    const txHash = CHAIN_ENABLED
+      ? await proposeMutualCancelOnChain(actorWallet, requireChainId(project), developerAmount)
+      : undefined;
+    await request('POST', `/api/projects/${projectId}/mutual-cancel`, { developerAmount: String(developerAmount), txHash });
+    return loadProject(projectId);
+  },
+
+  async withdrawMutualCancel(actorWallet: string, projectId: string): Promise<Project> {
+    const project = await loadProject(projectId);
+    const txHash = CHAIN_ENABLED ? await withdrawMutualCancelOnChain(actorWallet, requireChainId(project)) : undefined;
+    await request('POST', `/api/projects/${projectId}/mutual-cancel/withdraw`, txHash ? { txHash } : {});
+    return loadProject(projectId);
+  },
+
+  async acceptMutualCancel(actorWallet: string, projectId: string): Promise<Project> {
+    const project = await loadProject(projectId);
+    const offer = project.cancelProposal;
+    if (!offer || offer.acceptedAt) throw new Error('There is no open offer to accept.');
+    const txHash = CHAIN_ENABLED
+      ? await acceptMutualCancelOnChain(actorWallet, requireChainId(project), offer.developerAmount)
+      : undefined;
+    await request('POST', `/api/projects/${projectId}/mutual-cancel/accept`, txHash ? { txHash } : {});
+    return loadProject(projectId);
   },
 
   // ----- disputes -----

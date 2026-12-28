@@ -106,10 +106,31 @@ export function getProjectBudget(project: Project): number {
   return project.features.reduce((sum, f) => sum + Number(f.price || 0), 0);
 }
 
+const OPEN_FEATURE_STATES = new Set<FeatureState>([
+  FeatureState.Pending,
+  FeatureState.SubmittedFailed,
+  FeatureState.Passed,
+  FeatureState.Disputed,
+]);
+
+/** Funds still locked for unsettled features: what a mutual early cancel splits (FR-6.3). */
+export function getOpenLockedAmount(project: Project): number {
+  return project.features
+    .filter((f) => OPEN_FEATURE_STATES.has(f.state))
+    .reduce((sum, f) => sum + Number(f.price || 0), 0);
+}
+
 export function getProjectReleased(project: Project): number {
   return project.features
     .filter((f) => f.state === FeatureState.Paid)
     .reduce((sum, f) => sum + Number(f.price || 0), 0);
+}
+
+function mutualCancelSide(project: Project, wallet: string): 'client' | 'developer' {
+  const w = wallet.toLowerCase();
+  if (project.clientWallet.toLowerCase() === w) return 'client';
+  if (project.developerWallet.toLowerCase() === w) return 'developer';
+  throw new Error('Only the client or developer can end the project early.');
 }
 
 function maybeCompleteProject(project: Project): void {
@@ -690,6 +711,79 @@ const mockApi = {
     project.updatedAt = new Date().toISOString();
     writeDb(db);
     return feature;
+  },
+
+  // ----- mutual early cancel (FR-6.3), same rules as the contract -----
+
+  async proposeMutualCancel(actorWallet: string, projectId: string, developerAmount: number): Promise<Project> {
+    const db = readDb();
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    const side = mutualCancelSide(project, actorWallet);
+    if (project.state !== ProjectState.Funded && project.state !== ProjectState.Active) {
+      throw new Error('Only a funded project can be ended early by mutual agreement.');
+    }
+    const locked = getOpenLockedAmount(project);
+    if (!(developerAmount >= 0 && developerAmount <= locked)) {
+      throw new Error(`The developer's share must be between 0 and the locked ${locked}.`);
+    }
+    project.cancelProposal = {
+      proposedBy: side,
+      developerAmount,
+      lockedAmount: locked,
+      proposedAt: new Date().toISOString(),
+    };
+    project.updatedAt = new Date().toISOString();
+    writeDb(db);
+    return project;
+  },
+
+  async withdrawMutualCancel(actorWallet: string, projectId: string): Promise<Project> {
+    const db = readDb();
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    const offer = project.cancelProposal;
+    if (!offer || offer.acceptedAt) throw new Error('There is no open offer to withdraw.');
+    if (offer.proposedBy !== mutualCancelSide(project, actorWallet)) {
+      throw new Error('Only the side that made the offer can withdraw it.');
+    }
+    project.cancelProposal = null;
+    writeDb(db);
+    return project;
+  },
+
+  async acceptMutualCancel(actorWallet: string, projectId: string): Promise<Project> {
+    const db = readDb();
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    const offer = project.cancelProposal;
+    if (!offer || offer.acceptedAt) throw new Error('There is no open offer to accept.');
+    if (offer.proposedBy === mutualCancelSide(project, actorWallet)) {
+      throw new Error('The other side has to accept your offer.');
+    }
+    if (getOpenLockedAmount(project) !== offer.lockedAmount) {
+      throw new Error('A feature settled after this offer was made. Make a new offer.');
+    }
+    const now = new Date().toISOString();
+    const txHash = generateMockTxHash(`mutual-cancel-${project.id}`);
+    for (const f of project.features) {
+      if (!OPEN_FEATURE_STATES.has(f.state)) continue;
+      for (const d of db.disputes) {
+        if (d.featureId === f.id && d.status === DisputeStatus.Open) {
+          d.status = DisputeStatus.ClosedByMutualCancel;
+          d.resolvedAt = now;
+        }
+      }
+      f.state = FeatureState.Cancelled;
+      f.settledAt = now;
+      f.settlementTxHash = txHash;
+    }
+    project.state = ProjectState.Cancelled;
+    project.lockedAmount = 0;
+    project.cancelProposal = { ...offer, acceptedAt: now, txHash };
+    project.updatedAt = now;
+    writeDb(db);
+    return project;
   },
 
   async openDispute(

@@ -539,4 +539,155 @@ describe("ProofPayEscrow", function () {
       expect((await escrow.getClientRecord(client.address)).featuresPaidOnTime).to.equal(0n);
     });
   });
+
+  describe("Mutual early cancel (FR-6.3)", function () {
+    async function passFeature(ctx: Awaited<ReturnType<typeof deployFixture>>, projectId: bigint, fid: bigint) {
+      const expiry = BigInt((await time.latest()) + DAY);
+      const commit = ethers.id(`mc-${projectId}-${fid}`);
+      const sig = await ctx.signTestResult(ctx.attester, projectId, fid, commit, true, 1n, expiry);
+      await ctx.escrow.submitTestResult(projectId, fid, commit, true, 1n, expiry, sig);
+    }
+
+    it("splits only the still-locked funds as both sides agreed and closes the project", async function () {
+      const ctx = await deployFixture();
+      const { escrow, token, client, developer, attester, signTestResult } = ctx;
+      const { projectId, p1, p2 } = await ctx.createAgreedFundedProject(2);
+      await passFeature(ctx, projectId, 0n);
+      await escrow.connect(client).approveAndRelease(projectId, 0n); // 400 paid normally
+      expect(await escrow.lockedBalance(projectId)).to.equal(p2);
+
+      const devShare = ethers.parseUnits("250", 6);
+      await expect(escrow.connect(developer).proposeMutualCancel(projectId, devShare))
+        .to.emit(escrow, "MutualCancelProposed")
+        .withArgs(projectId, developer.address, devShare, p2);
+      const offer = await escrow.getCancelProposal(projectId);
+      expect(offer.proposer).to.equal(developer.address);
+
+      const acceptTx = escrow.connect(client).acceptMutualCancel(projectId, devShare);
+      await expect(acceptTx).to.changeTokenBalances(token, [escrow, developer, client], [-p2, devShare, p2 - devShare]);
+      await expect(acceptTx).to.emit(escrow, "MutualCancelAccepted").withArgs(projectId, devShare, p2 - devShare);
+
+      expect((await escrow.getProject(projectId)).state).to.equal(5); // Cancelled
+      expect((await escrow.getFeature(projectId, 0n)).state).to.equal(4); // stays Paid
+      expect((await escrow.getFeature(projectId, 1n)).state).to.equal(7); // Cancelled
+      expect(await escrow.lockedBalance(projectId)).to.equal(0n);
+      expect((await escrow.getCancelProposal(projectId)).proposer).to.equal(ethers.ZeroAddress);
+      void p1;
+
+      // Nothing else can move money out of a cancelled project.
+      const expiry = BigInt((await time.latest()) + DAY);
+      const sig = await signTestResult(attester, projectId, 1n, ethers.id("late"), true, 9n, expiry);
+      await expect(
+        escrow.submitTestResult(projectId, 1n, ethers.id("late"), true, 9n, expiry, sig)
+      ).to.be.revertedWithCustomError(escrow, "InvalidProjectState");
+      await expect(escrow.connect(client).approveAndRelease(projectId, 1n)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidFeatureState"
+      );
+      await expect(escrow.connect(developer).proposeMutualCancel(projectId, 0n)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidProjectState"
+      );
+    });
+
+    it("needs the other party to accept the exact offer", async function () {
+      const ctx = await deployFixture();
+      const { escrow, client, developer, reviewer, owner, stranger, budget } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(2);
+      const share = ethers.parseUnits("300", 6);
+
+      await expect(escrow.connect(stranger).proposeMutualCancel(projectId, share)).to.be.revertedWithCustomError(
+        escrow,
+        "UnauthorizedRole"
+      );
+      await expect(escrow.connect(client).proposeMutualCancel(projectId, budget + 1n)).to.be.revertedWithCustomError(
+        escrow,
+        "CancelSplitTooLarge"
+      );
+      await expect(escrow.connect(client).acceptMutualCancel(projectId, share)).to.be.revertedWithCustomError(
+        escrow,
+        "NoCancelProposal"
+      );
+
+      await escrow.connect(client).proposeMutualCancel(projectId, share);
+      for (const who of [client, reviewer, owner, stranger]) {
+        await expect(escrow.connect(who).acceptMutualCancel(projectId, share)).to.be.revertedWithCustomError(
+          escrow,
+          "UnauthorizedRole"
+        );
+      }
+      await expect(escrow.connect(developer).acceptMutualCancel(projectId, share + 1n)).to.be.revertedWithCustomError(
+        escrow,
+        "CancelSplitMismatch"
+      );
+
+      // A counter-offer replaces the open one; the old split can no longer be accepted.
+      const counter = ethers.parseUnits("500", 6);
+      await escrow.connect(developer).proposeMutualCancel(projectId, counter);
+      await expect(escrow.connect(developer).acceptMutualCancel(projectId, counter)).to.be.revertedWithCustomError(
+        escrow,
+        "UnauthorizedRole"
+      );
+      await expect(escrow.connect(client).acceptMutualCancel(projectId, share)).to.be.revertedWithCustomError(
+        escrow,
+        "CancelSplitMismatch"
+      );
+
+      // Only the proposer can withdraw.
+      await expect(escrow.connect(client).withdrawMutualCancel(projectId)).to.be.revertedWithCustomError(
+        escrow,
+        "UnauthorizedRole"
+      );
+      await expect(escrow.connect(developer).withdrawMutualCancel(projectId)).to.emit(escrow, "MutualCancelWithdrawn");
+      await expect(escrow.connect(client).acceptMutualCancel(projectId, counter)).to.be.revertedWithCustomError(
+        escrow,
+        "NoCancelProposal"
+      );
+    });
+
+    it("rejects an offer made before a feature settled, and works before funding only via decline", async function () {
+      const ctx = await deployFixture();
+      const { escrow, client, developer, reviewer, token, budget } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(2);
+      await escrow.connect(client).proposeMutualCancel(projectId, 0n);
+      await passFeature(ctx, projectId, 0n);
+      await escrow.connect(client).approveAndRelease(projectId, 0n);
+      await expect(escrow.connect(developer).acceptMutualCancel(projectId, 0n)).to.be.revertedWithCustomError(
+        escrow,
+        "CancelProposalStale"
+      );
+
+      // Unfunded project: there is nothing to split (FR-3.4 covers cancel before funding).
+      const deadline = BigInt((await time.latest()) + 7 * DAY);
+      await escrow
+        .connect(client)
+        .createProject(developer.address, reviewer.address, await token.getAddress(), budget, 0, [
+          { price: budget, deadline, specHash: ethers.id("x") },
+        ]);
+      const unfunded = (await escrow.nextProjectId()) - 1n;
+      await expect(escrow.connect(client).proposeMutualCancel(unfunded, 0n)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidProjectState"
+      );
+    });
+
+    it("can settle a disputed feature too, since both sides agree", async function () {
+      const ctx = await deployFixture();
+      const { escrow, token, client, developer, reviewer, budget } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(2);
+      await passFeature(ctx, projectId, 0n);
+      await escrow.connect(client).openDispute(projectId, 0n, ethers.id("check"));
+      await escrow.connect(client).proposeMutualCancel(projectId, budget / 2n);
+      await expect(escrow.connect(developer).acceptMutualCancel(projectId, budget / 2n)).to.changeTokenBalances(
+        token,
+        [developer, client],
+        [budget / 2n, budget / 2n]
+      );
+      // The reviewer can no longer act on it.
+      await expect(escrow.connect(reviewer).resolveDispute(projectId, 0n, true)).to.be.revertedWithCustomError(
+        escrow,
+        "InvalidFeatureState"
+      );
+    });
+  });
 });

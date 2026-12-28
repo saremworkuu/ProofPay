@@ -7,8 +7,10 @@ import {
   compareAgreement,
   computeFeatureSpecHash,
   isChainEnabled,
+  readChainCancelProposal,
   readChainFeature,
   readChainProject,
+  toTokenUnits,
 } from '../services/chain';
 import { isValidRepoUrl } from '../services/github';
 import { AppError, asyncHandler } from '../middleware/errors';
@@ -93,10 +95,30 @@ function assertBudgetMatches(budget: Prisma.Decimal, features: FeatureInput[]): 
 }
 
 export function serializeProject(project: any) {
+  const proposedBy =
+    project.cancelProposedById === project.clientId
+      ? 'client'
+      : project.cancelProposedById === project.developerId
+        ? 'developer'
+        : null;
   return {
     ...project,
     budget: project.budget?.toString?.() ?? String(project.budget),
     lockedAmount: project.lockedAmount?.toString?.() ?? String(project.lockedAmount),
+    cancelDeveloperAmount: project.cancelDeveloperAmount?.toString?.() ?? null,
+    cancelLockedAmount: project.cancelLockedAmount?.toString?.() ?? null,
+    // The open (or, once cancelledAt is set, accepted) split offer, if any (FR-6.3).
+    cancelProposal:
+      proposedBy && project.cancelDeveloperAmount != null
+        ? {
+            proposedBy,
+            developerAmount: project.cancelDeveloperAmount.toString(),
+            lockedAmount: project.cancelLockedAmount?.toString?.() ?? null,
+            proposedAt: project.cancelProposedAt,
+            acceptedAt: project.cancelledAt ?? null,
+            txHash: project.cancelTxHash ?? null,
+          }
+        : null,
     features: Array.isArray(project.features)
       ? project.features.map((f: any) => ({
           ...f,
@@ -644,6 +666,172 @@ projectsRouter.post(
       include: projectInclude,
     });
 
+    res.json({ project: serializeProject(updated) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Mutual early cancel (SRS FR-6.3). One side offers a split of everything still
+// locked; the other side accepts the same split; the contract pays both and the
+// project ends. In chain mode each step is a wallet transaction that the backend
+// checks on-chain before mirroring it here.
+// ---------------------------------------------------------------------------
+
+const OPEN_FEATURE_STATES = ['Pending', 'SubmittedFailed', 'Passed', 'Disputed'] as const;
+
+async function loadCancelContext(projectId: string, userId: string) {
+  const project = await prisma.project.findUnique({
+    where: { id: projectId },
+    include: {
+      client: { select: { wallet: true } },
+      developer: { select: { wallet: true } },
+      features: { select: { id: true, price: true, state: true } },
+    },
+  });
+  if (!project) throw new AppError(404, 'Project not found.');
+  if (project.clientId !== userId && project.developerId !== userId) {
+    throw new AppError(403, 'Only the client or developer can end the project early.');
+  }
+  if (project.state !== 'Funded' && project.state !== 'Active') {
+    throw new AppError(409, 'Only a funded project can be ended early by mutual agreement.');
+  }
+  const open = project.features.filter((f) => (OPEN_FEATURE_STATES as readonly string[]).includes(f.state));
+  const locked = open.reduce((sum, f) => sum.add(f.price), new Prisma.Decimal(0));
+  return { project, open, locked };
+}
+
+function parseTxHash(raw: unknown, what: string): string | null {
+  const txHash = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  if (txHash && !TX_HASH_RE.test(txHash)) throw new AppError(400, `Invalid ${what} transaction hash.`);
+  if (isChainEnabled() && !txHash) throw new AppError(400, `Provide the ${what} transaction hash.`);
+  return txHash;
+}
+
+const sameWallet = (a: string | null, b: string) => !!a && a.toLowerCase() === b.toLowerCase();
+
+projectsRouter.post(
+  '/:projectId/mutual-cancel',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { project, locked } = await loadCancelContext(req.params.projectId, req.auth!.userId);
+    if (locked.lte(0)) throw new AppError(409, 'Nothing is locked in escrow for this project.');
+
+    const raw = req.body?.developerAmount;
+    let developerAmount: Prisma.Decimal;
+    try {
+      developerAmount = new Prisma.Decimal(typeof raw === 'number' || typeof raw === 'string' ? raw : NaN);
+    } catch {
+      throw new AppError(400, 'developerAmount must be a number.');
+    }
+    if (developerAmount.isNaN() || developerAmount.lt(0) || developerAmount.gt(locked)) {
+      throw new AppError(400, `developerAmount must be between 0 and the locked ${locked.toString()}.`);
+    }
+    if (developerAmount.decimalPlaces() > 6) throw new AppError(400, 'Use at most 6 decimal places.');
+    const txHash = parseTxHash(req.body?.txHash, 'proposeMutualCancel');
+
+    if (isChainEnabled()) {
+      if (!project.onChainProjectId) throw new AppError(409, 'Project is not linked on-chain.');
+      await assertEscrowTxSucceeded(txHash!);
+      const offer = await readChainCancelProposal(project.onChainProjectId);
+      if (
+        !sameWallet(offer.proposer, req.auth!.wallet) ||
+        offer.developerAmount !== toTokenUnits(developerAmount) ||
+        offer.lockedAmount !== toTokenUnits(locked)
+      ) {
+        throw new AppError(409, 'The on-chain offer does not match this split.', 'CHAIN_STATE_MISMATCH');
+      }
+    }
+
+    const updated = await prisma.project.update({
+      where: { id: project.id },
+      data: {
+        cancelProposedById: req.auth!.userId,
+        cancelDeveloperAmount: developerAmount,
+        cancelLockedAmount: locked,
+        cancelProposedAt: new Date(),
+        cancelTxHash: null,
+        cancelledAt: null,
+      },
+      include: projectInclude,
+    });
+    res.json({ project: serializeProject(updated) });
+  })
+);
+
+projectsRouter.post(
+  '/:projectId/mutual-cancel/withdraw',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { project } = await loadCancelContext(req.params.projectId, req.auth!.userId);
+    if (!project.cancelProposedById) throw new AppError(409, 'There is no open offer to withdraw.');
+    if (project.cancelProposedById !== req.auth!.userId) {
+      throw new AppError(403, 'Only the side that made the offer can withdraw it.');
+    }
+    const txHash = parseTxHash(req.body?.txHash, 'withdrawMutualCancel');
+    if (isChainEnabled()) {
+      await assertEscrowTxSucceeded(txHash!);
+      const offer = await readChainCancelProposal(project.onChainProjectId!);
+      if (offer.proposer) throw new AppError(409, 'The offer is still open on-chain.', 'CHAIN_STATE_MISMATCH');
+    }
+    const updated = await prisma.project.update({
+      where: { id: project.id },
+      data: {
+        cancelProposedById: null,
+        cancelDeveloperAmount: null,
+        cancelLockedAmount: null,
+        cancelProposedAt: null,
+      },
+      include: projectInclude,
+    });
+    res.json({ project: serializeProject(updated) });
+  })
+);
+
+projectsRouter.post(
+  '/:projectId/mutual-cancel/accept',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const { project, open, locked } = await loadCancelContext(req.params.projectId, req.auth!.userId);
+    if (!project.cancelProposedById || project.cancelDeveloperAmount == null) {
+      throw new AppError(409, 'There is no open offer to accept.');
+    }
+    if (project.cancelProposedById === req.auth!.userId) {
+      throw new AppError(403, 'The other side has to accept your offer.');
+    }
+    // Same rule as the contract: if a feature settled since the offer, it no longer applies.
+    if (!project.cancelLockedAmount || !project.cancelLockedAmount.eq(locked)) {
+      throw new AppError(409, 'A feature settled after this offer was made. Make a new offer.', 'STALE_OFFER');
+    }
+    const txHash = parseTxHash(req.body?.txHash, 'acceptMutualCancel');
+    if (isChainEnabled()) {
+      await assertEscrowTxSucceeded(txHash!);
+      const chainProject = await readChainProject(project.onChainProjectId!);
+      if (chainProject.state !== 'Cancelled') {
+        throw new AppError(409, `On-chain project is ${chainProject.state}, not Cancelled.`, 'CHAIN_STATE_MISMATCH');
+      }
+    }
+
+    const now = new Date();
+    const openIds = open.map((f) => f.id);
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.feature.updateMany({
+        where: { id: { in: openIds } },
+        data: { state: 'Cancelled', settlementTxHash: txHash, settledAt: now },
+      });
+      await tx.dispute.updateMany({
+        where: { featureId: { in: openIds }, status: 'Open' },
+        data: {
+          status: 'ClosedByMutualCancel',
+          resolvedAt: now,
+          resolutionNote: 'Closed: both sides ended the project early by mutual agreement.',
+        },
+      });
+      return tx.project.update({
+        where: { id: project.id },
+        data: { state: 'Cancelled', lockedAmount: 0, cancelTxHash: txHash, cancelledAt: now },
+        include: projectInclude,
+      });
+    });
     res.json({ project: serializeProject(updated) });
   })
 );

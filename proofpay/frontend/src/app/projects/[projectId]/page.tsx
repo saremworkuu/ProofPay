@@ -7,7 +7,8 @@ import { FeatureCard } from '@/components/FeatureCard';
 import { EditableFeatureDraft, FeatureEditor } from '@/components/FeatureEditor';
 import { StatusBadge } from '@/components/StatusBadge';
 import { ChainSetupPanel } from '@/components/ChainSetupPanel';
-import { api, getProjectBudget, getProjectReleased } from '@/lib/api';
+import { MutualCancelPanel } from '@/components/MutualCancelPanel';
+import { api, getOpenLockedAmount, getProjectBudget, getProjectReleased } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { formatTokenAmount, shortenTxHash } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
@@ -338,7 +339,8 @@ export default function ProjectDetailPage() {
         <div className="p-4 sm:p-5">
           <dt className="text-xs font-medium text-slate-500">Locked in escrow</dt>
           <dd className="mt-1 font-mono text-xl font-semibold text-slate-900 tabular-nums">
-            {formatTokenAmount(project.lockedAmount, project.tokenSymbol)}
+            {/* What the contract still holds: the deposit minus features already settled. */}
+            {formatTokenAmount(project.lockedAmount > 0 ? getOpenLockedAmount(project) : 0, project.tokenSymbol)}
           </dd>
         </div>
         <div className="p-4 sm:p-5">
@@ -518,6 +520,9 @@ export default function ProjectDetailPage() {
           </div>
         )}
       </section>
+
+      {/* FR-6.3: both sides can end a funded project early with an agreed split */}
+      <MutualCancelPanel project={project} onChanged={() => void load(true)} />
     </div>
   );
 }

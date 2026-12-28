@@ -15,6 +15,8 @@ export enum FeatureState {
   Paid = 'Paid',
   Refunded = 'Refunded',
   Reclaimed = 'Reclaimed',
+  /** Closed by a mutual early cancel (FR-6.3); its money was split as both sides agreed. */
+  Cancelled = 'Closed early',
 }
 
 export enum UserRole {
@@ -28,6 +30,7 @@ export enum DisputeStatus {
   Open = 'Open',
   ResolvedPayDeveloper = 'Resolved — Paid developer',
   ResolvedRefundClient = 'Resolved — Refunded client',
+  ClosedByMutualCancel = 'Closed — project ended early',
 }
 
 export interface NotificationSettings {
@@ -113,6 +116,18 @@ export interface ChangeRequestNote {
   createdAt: string;
 }
 
+/** An offer to end a funded project early with a split of the locked funds (FR-6.3). */
+export interface CancelProposal {
+  proposedBy: 'client' | 'developer';
+  developerAmount: number;
+  /** What was still locked when offered; the client gets lockedAmount - developerAmount. */
+  lockedAmount: number;
+  proposedAt: string;
+  /** Set once the other side accepted and the project ended. */
+  acceptedAt?: string;
+  txHash?: string;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -139,6 +154,7 @@ export interface Project {
   changeRequests: ChangeRequestNote[];
   /** Escrow contract project id once registered on-chain (backend mode). */
   onChainProjectId?: string;
+  cancelProposal?: CancelProposal | null;
 }
 
 export interface Dispute {

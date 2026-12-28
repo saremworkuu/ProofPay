@@ -21,6 +21,8 @@ export const ESCROW_ABI = [
   'function getFeature(uint256 projectId, uint256 featureId) view returns (tuple(uint256 price, uint256 deadline, bytes32 specHash, bytes32 latestCommitHash, bytes32 disputedCheckHash, uint256 reviewWindowEndsAt, uint8 state))',
   'function getDeveloperRecord(address account) view returns (tuple(uint64 featuresDelivered, uint64 featuresPaid, uint64 disputesWon, uint64 disputesLost))',
   'function getClientRecord(address account) view returns (tuple(uint64 projectsFunded, uint64 featuresPaidOnTime, uint64 disputesOpened, uint64 disputesLost))',
+  'function getCancelProposal(uint256 projectId) view returns (tuple(address proposer, uint256 developerAmount, uint256 lockedAmount))',
+  'function lockedBalance(uint256 projectId) view returns (uint256)',
   'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
 ] as const;
 
@@ -35,6 +37,7 @@ export const CHAIN_FEATURE_STATES = [
   'Paid',
   'Refunded',
   'Reclaimed',
+  'Cancelled',
 ] as const;
 
 export type ChainProjectState = (typeof CHAIN_PROJECT_STATES)[number];
@@ -155,6 +158,27 @@ export async function readChainReputation(wallet: string): Promise<ChainReputati
       disputesOpened: Number(c.disputesOpened),
       disputesLost: Number(c.disputesLost),
     },
+  };
+}
+
+/** Token amounts in the database are decimal strings; on-chain they are base units. */
+export function toTokenUnits(amount: { toString(): string }): bigint {
+  return ethers.parseUnits(amount.toString(), Number(process.env.TOKEN_DECIMALS ?? 6));
+}
+
+export interface ChainCancelProposal {
+  proposer: string | null;
+  developerAmount: bigint;
+  lockedAmount: bigint;
+}
+
+export async function readChainCancelProposal(onChainProjectId: string | bigint): Promise<ChainCancelProposal> {
+  const c = await getEscrowReadContract().getCancelProposal(BigInt(onChainProjectId));
+  const proposer = ethers.getAddress(c.proposer);
+  return {
+    proposer: proposer === ethers.ZeroAddress ? null : proposer,
+    developerAmount: c.developerAmount,
+    lockedAmount: c.lockedAmount,
   };
 }
 

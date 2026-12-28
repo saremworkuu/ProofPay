@@ -42,7 +42,8 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         Disputed,
         Paid,
         Refunded,
-        Reclaimed
+        Reclaimed,
+        Cancelled // closed by a mutual early cancel (SRS FR-6.3)
     }
 
     struct FeatureInput {
@@ -75,6 +76,13 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         ProjectState state;
     }
 
+    /// @notice An open offer to end a funded project early with a split of the locked funds (SRS FR-6.3).
+    struct CancelProposal {
+        address proposer;
+        uint256 developerAmount; // the rest of the locked funds goes back to the client
+        uint256 lockedAmount; // locked balance when proposed; acceptance requires it unchanged
+    }
+
     /// @notice Public developer record (SRS FR-8.1). Counters only, no project details.
     struct DeveloperRecord {
         uint64 featuresDelivered; // features whose agreed checks passed, or that a reviewer ruled delivered
@@ -102,6 +110,7 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     // Reputation, keyed by wallet so it is portable across projects (SRS FR-8.4).
     mapping(address => DeveloperRecord) private _developerRecords;
     mapping(address => ClientRecord) private _clientRecords;
+    mapping(uint256 => CancelProposal) private _cancelProposals;
 
     // Errors
     error InvalidAddress();
@@ -122,6 +131,11 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     error ReviewWindowClosed(uint256 endedAt);
     error GracePeriodNotElapsed(uint256 reclaimableAt);
     error InvalidCheckHash();
+    error NothingLocked();
+    error NoCancelProposal();
+    error CancelSplitTooLarge(uint256 locked);
+    error CancelSplitMismatch(uint256 proposed, uint256 given);
+    error CancelProposalStale(uint256 proposedLocked, uint256 currentLocked);
 
     // Events
     event ReviewerUpdated(address indexed reviewer, bool approved);
@@ -179,6 +193,14 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
         bool paidDeveloper
     );
     event ProjectCompleted(uint256 indexed projectId);
+    event MutualCancelProposed(
+        uint256 indexed projectId,
+        address indexed proposer,
+        uint256 developerAmount,
+        uint256 lockedAmount
+    );
+    event MutualCancelWithdrawn(uint256 indexed projectId, address indexed proposer);
+    event MutualCancelAccepted(uint256 indexed projectId, uint256 developerAmount, uint256 clientAmount);
     event ReputationUpdated(
         address indexed account,
         bool indexed asDeveloper,
@@ -551,6 +573,69 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     }
 
     // -------------------------------------------------------------------------
+    // Mutual early cancel (SRS FR-6.3): one side proposes a split of everything
+    // still locked, the other side accepts the same split. Funds can only go to
+    // the project's own client and developer.
+    // -------------------------------------------------------------------------
+
+    /// @notice Client or developer offers to end the project now. Proposing again
+    /// (by either side) replaces the open offer, which is how a counter-offer works.
+    function proposeMutualCancel(uint256 projectId, uint256 developerAmount) external {
+        Project storage p = _getProject(projectId);
+        if (msg.sender != p.client && msg.sender != p.developer) revert UnauthorizedRole();
+        _requireFundedOrActive(p);
+        uint256 locked = _lockedBalance(p, projectId);
+        if (locked == 0) revert NothingLocked();
+        if (developerAmount > locked) revert CancelSplitTooLarge(locked);
+
+        _cancelProposals[projectId] = CancelProposal({
+            proposer: msg.sender,
+            developerAmount: developerAmount,
+            lockedAmount: locked
+        });
+        emit MutualCancelProposed(projectId, msg.sender, developerAmount, locked);
+    }
+
+    function withdrawMutualCancel(uint256 projectId) external {
+        _getProject(projectId);
+        CancelProposal storage c = _cancelProposals[projectId];
+        if (c.proposer == address(0)) revert NoCancelProposal();
+        if (msg.sender != c.proposer) revert UnauthorizedRole();
+        delete _cancelProposals[projectId];
+        emit MutualCancelWithdrawn(projectId, msg.sender);
+    }
+
+    /// @notice The other side accepts. developerAmount must repeat the offer, so a
+    /// replaced offer can never be accepted by mistake, and the locked balance must
+    /// not have changed since the offer (no feature settled in between).
+    function acceptMutualCancel(uint256 projectId, uint256 developerAmount) external nonReentrant {
+        Project storage p = _getProject(projectId);
+        CancelProposal memory c = _cancelProposals[projectId];
+        if (c.proposer == address(0)) revert NoCancelProposal();
+        address counterparty = c.proposer == p.client ? p.developer : p.client;
+        if (msg.sender != counterparty) revert UnauthorizedRole();
+        _requireFundedOrActive(p);
+        if (developerAmount != c.developerAmount) revert CancelSplitMismatch(c.developerAmount, developerAmount);
+        uint256 locked = _lockedBalance(p, projectId);
+        if (locked != c.lockedAmount) revert CancelProposalStale(c.lockedAmount, locked);
+
+        delete _cancelProposals[projectId];
+        for (uint256 i = 0; i < p.featureCount; i++) {
+            Feature storage f = _features[projectId][i];
+            if (_isOpen(f.state)) f.state = FeatureState.Cancelled;
+        }
+        p.settledCount = p.featureCount;
+        p.state = ProjectState.Cancelled;
+
+        uint256 clientAmount = locked - developerAmount;
+        emit MutualCancelAccepted(projectId, developerAmount, clientAmount);
+        emit ProjectCancelled(projectId, msg.sender);
+
+        if (developerAmount > 0) IERC20(p.token).safeTransfer(p.developer, developerAmount);
+        if (clientAmount > 0) IERC20(p.token).safeTransfer(p.client, clientAmount);
+    }
+
+    // -------------------------------------------------------------------------
     // Views
     // -------------------------------------------------------------------------
 
@@ -561,6 +646,18 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     function getFeature(uint256 projectId, uint256 featureId) external view returns (Feature memory) {
         Project storage p = _getProject(projectId);
         return _getFeature(p, projectId, featureId);
+    }
+
+    function getCancelProposal(uint256 projectId) external view returns (CancelProposal memory) {
+        _getProject(projectId);
+        return _cancelProposals[projectId];
+    }
+
+    /// @notice Funds still held for this project's unsettled features.
+    function lockedBalance(uint256 projectId) external view returns (uint256) {
+        Project storage p = _getProject(projectId);
+        if (p.state != ProjectState.Funded && p.state != ProjectState.Active) return 0;
+        return _lockedBalance(p, projectId);
     }
 
     function getDeveloperRecord(address account) external view returns (DeveloperRecord memory) {
@@ -591,6 +688,27 @@ contract ProofPayEscrow is Ownable, Pausable, ReentrancyGuard, EIP712 {
     ) internal view returns (Feature storage) {
         if (featureId >= p.featureCount) revert FeatureNotFound();
         return _features[projectId][featureId];
+    }
+
+    function _isOpen(FeatureState s) internal pure returns (bool) {
+        return
+            s == FeatureState.Pending ||
+            s == FeatureState.SubmittedFailed ||
+            s == FeatureState.Passed ||
+            s == FeatureState.Disputed;
+    }
+
+    function _lockedBalance(Project storage p, uint256 projectId) internal view returns (uint256 total) {
+        for (uint256 i = 0; i < p.featureCount; i++) {
+            Feature storage f = _features[projectId][i];
+            if (_isOpen(f.state)) total += f.price;
+        }
+    }
+
+    function _requireFundedOrActive(Project storage p) internal view {
+        if (p.state != ProjectState.Funded && p.state != ProjectState.Active) {
+            revert InvalidProjectState(ProjectState.Active, p.state);
+        }
     }
 
     function _recordPaid(address developer) internal {
