@@ -25,7 +25,20 @@ export const ESCROW_ABI = [
   'function lockedBalance(uint256 projectId) view returns (uint256)',
   'function disputeOpenedAt(uint256 projectId, uint256 featureId) view returns (uint256)',
   'function applyReviewerTimeout(uint256 projectId, uint256 featureId)',
-  'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
+  'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bytes32 reportHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
+  'function reportHashes(uint256 projectId, uint256 featureId) view returns (bytes32)',
+  'function pendingAttester() view returns (address)',
+  'function attesterChangeAvailableAt() view returns (uint256)',
+  'function ATTESTER_CHANGE_DELAY() view returns (uint256)',
+  'function platformFeeBps() view returns (uint16)',
+  'function disputeFeeBps() view returns (uint16)',
+  'function feeRecipient() view returns (address)',
+  'function MAX_PLATFORM_FEE_BPS() view returns (uint16)',
+  'function MAX_DISPUTE_FEE_BPS() view returns (uint16)',
+  'function projectPlatformFeeBps(uint256 projectId) view returns (uint16)',
+  'function projectDisputeFeeBps(uint256 projectId) view returns (uint16)',
+  'function disputeFeeHeld(uint256 projectId, uint256 featureId) view returns (uint256)',
+  'function extensionRequests(uint256 projectId, uint256 featureId) view returns (uint256)',
 ] as const;
 
 /** Mirrors ProofPayEscrow.ProjectState. */
@@ -57,6 +70,7 @@ export interface ChainProject {
 
 export interface ChainFeature {
   price: bigint;
+  deadline: bigint;
   specHash: string;
   latestCommitHash: string;
   reviewWindowEndsAt: bigint;
@@ -127,6 +141,7 @@ export async function readChainFeature(
   const f = await getEscrowReadContract().getFeature(BigInt(onChainProjectId), BigInt(featureIndex));
   return {
     price: f.price,
+    deadline: f.deadline,
     specHash: f.specHash,
     latestCommitHash: f.latestCommitHash,
     reviewWindowEndsAt: f.reviewWindowEndsAt,
@@ -257,6 +272,7 @@ export async function relayTestResult(input: {
   onChainProjectId: bigint;
   featureIndex: bigint;
   commitBytes32: string;
+  reportHash: string;
   passed: boolean;
   nonce: bigint;
   sigDeadline: bigint;
@@ -271,6 +287,7 @@ export async function relayTestResult(input: {
     input.onChainProjectId,
     input.featureIndex,
     input.commitBytes32,
+    input.reportHash,
     input.passed,
     input.nonce,
     input.sigDeadline,
@@ -306,6 +323,78 @@ export async function relayReviewerTimeout(onChainProjectId: string, featureInde
   const receipt = await tx.wait(1);
   if (!receipt || receipt.status !== 1) throw new ChainVerificationError('applyReviewerTimeout reverted on-chain.');
   return tx.hash as string;
+}
+
+/** Fees, caps and attester as the contract states them now (NFR-9, SRS 5.6, SRS 9). */
+export interface ChainSettings {
+  contract: string;
+  chainId: number;
+  attester: string;
+  pendingAttester: string | null;
+  attesterChangeAvailableAt: number | null;
+  attesterChangeDelaySeconds: number;
+  platformFeeBps: number;
+  maxPlatformFeeBps: number;
+  disputeFeeBps: number;
+  maxDisputeFeeBps: number;
+  feeRecipient: string;
+}
+
+export async function readChainSettings(): Promise<ChainSettings> {
+  const e = getEscrowReadContract();
+  const [attester, pending, availableAt, delay, platform, maxPlatform, dispute, maxDispute, recipient] =
+    await Promise.all([
+      e.attester(),
+      e.pendingAttester(),
+      e.attesterChangeAvailableAt(),
+      e.ATTESTER_CHANGE_DELAY(),
+      e.platformFeeBps(),
+      e.MAX_PLATFORM_FEE_BPS(),
+      e.disputeFeeBps(),
+      e.MAX_DISPUTE_FEE_BPS(),
+      e.feeRecipient(),
+    ]);
+  const pendingAddr = ethers.getAddress(pending);
+  return {
+    contract: escrowAddress() as string,
+    chainId: Number(process.env.CHAIN_ID ?? 11155111),
+    attester: ethers.getAddress(attester),
+    pendingAttester: pendingAddr === ethers.ZeroAddress ? null : pendingAddr,
+    attesterChangeAvailableAt: pendingAddr === ethers.ZeroAddress ? null : Number(availableAt),
+    attesterChangeDelaySeconds: Number(delay),
+    platformFeeBps: Number(platform),
+    maxPlatformFeeBps: Number(maxPlatform),
+    disputeFeeBps: Number(dispute),
+    maxDisputeFeeBps: Number(maxDispute),
+    feeRecipient: ethers.getAddress(recipient),
+  };
+}
+
+/** The fees one on-chain project was created with. */
+export async function readProjectFees(onChainProjectId: string): Promise<{ platformFeeBps: number; disputeFeeBps: number }> {
+  const e = getEscrowReadContract();
+  const [platform, dispute] = await Promise.all([
+    e.projectPlatformFeeBps(BigInt(onChainProjectId)),
+    e.projectDisputeFeeBps(BigInt(onChainProjectId)),
+  ]);
+  return { platformFeeBps: Number(platform), disputeFeeBps: Number(dispute) };
+}
+
+export async function readDisputeFeeHeld(onChainProjectId: string, featureIndex: number): Promise<bigint> {
+  return getEscrowReadContract().disputeFeeHeld(BigInt(onChainProjectId), BigInt(featureIndex));
+}
+
+/** Deadline the developer asked for on-chain (0 = none), in seconds (FR-6.4). */
+export async function readExtensionRequest(onChainProjectId: string, featureIndex: number): Promise<bigint> {
+  return getEscrowReadContract().extensionRequests(BigInt(onChainProjectId), BigInt(featureIndex));
+}
+
+export async function readReportHash(onChainProjectId: string, featureIndex: number): Promise<string> {
+  return getEscrowReadContract().reportHashes(BigInt(onChainProjectId), BigInt(featureIndex));
+}
+
+export function fromTokenUnits(amount: bigint): string {
+  return ethers.formatUnits(amount, Number(process.env.TOKEN_DECIMALS ?? 6));
 }
 
 export function computeFeatureSpecHash(input: {

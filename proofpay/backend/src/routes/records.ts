@@ -43,6 +43,8 @@ recordsRouter.get(
         role: true,
         skills: true,
         reviewerApproved: true,
+        githubLogin: true,
+        githubVerifiedAt: true,
         createdAt: true,
       },
     });
@@ -160,6 +162,35 @@ recordsRouter.get(
     const onTimeRate =
       paidCount > 0 ? Math.round((onTimeCount / paidCount) * 100) : null;
 
+    // FR-6.3 / FR-8.3: projects both sides ended early, with the agreed split. Amounts only.
+    const cancelled = await prisma.project.findMany({
+      where: {
+        state: 'Cancelled',
+        cancelledAt: { not: null },
+        cancelDeveloperAmount: { not: null },
+        OR: [{ clientId: user.id }, { developerId: user.id }],
+      },
+      select: {
+        id: true,
+        tokenSymbol: true,
+        clientId: true,
+        cancelDeveloperAmount: true,
+        cancelLockedAmount: true,
+        cancelledAt: true,
+        cancelTxHash: true,
+      },
+      orderBy: { cancelledAt: 'desc' },
+    });
+    const endedEarly = cancelled.map((p) => ({
+      reference: `Escrow #${p.id.slice(-6).toUpperCase()}`,
+      role: p.clientId === user.id ? 'client' : 'developer',
+      developerAmount: p.cancelDeveloperAmount!.toString(),
+      clientAmount: p.cancelLockedAmount ? p.cancelLockedAmount.sub(p.cancelDeveloperAmount!).toString() : null,
+      tokenSymbol: p.tokenSymbol,
+      endedAt: p.cancelledAt,
+      txHash: p.cancelTxHash,
+    }));
+
     // FR-7.8: a reviewer's public decision history. Outcomes and timing only:
     // no check names, reasons, notes or evidence (FR-8.3).
     const reviewed = await prisma.dispute.findMany({
@@ -221,6 +252,8 @@ recordsRouter.get(
         role: user.role,
         skills: user.skills,
         reviewerApproved: user.reviewerApproved,
+        // FR-1.5: only a GitHub account proven by signing in with GitHub is shown.
+        githubLogin: user.githubVerifiedAt ? user.githubLogin : null,
         memberSince: user.createdAt,
       },
       summary: {
@@ -233,8 +266,10 @@ recordsRouter.get(
         projectsActive,
         disputesWon,
         disputesLost,
+        endedEarlyCount: endedEarly.length,
       },
       history,
+      endedEarly,
       reviewer,
     });
   })

@@ -1,6 +1,6 @@
 'use client';
 
-import { ExternalLink, Link2, ShieldCheck } from 'lucide-react';
+import { BadgeCheck, ExternalLink, Link2, ShieldCheck } from 'lucide-react';
 import { formatTokenAmount, shortenTxHash } from '../lib/contract';
 import { OnChainReputation, ReviewerHistory, WalletRecordSummary } from '../lib/types';
 import { shortenWallet } from '../lib/wallet';
@@ -32,7 +32,22 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
             <span className="font-mono text-xs text-slate-700 break-all">
               {shortenWallet(record.profile.wallet, 6)}
             </span>
-            {record.profile.githubUrl && (
+            {record.profile.githubLogin ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <a
+                  href={`https://github.com/${record.profile.githubLogin}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-blue-700 hover:underline"
+                  title="Verified by signing in with GitHub"
+                >
+                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                  @{record.profile.githubLogin}
+                  <span className="sr-only">(GitHub account, verified)</span>
+                </a>
+              </>
+            ) : record.profile.githubUrl && (
               <>
                 <span aria-hidden="true">·</span>
                 <a
@@ -92,6 +107,8 @@ export function RecordSummary({ record }: { record: WalletRecordSummary }) {
       {record.onChain && <OnChainRecord data={record.onChain} />}
 
       {record.reviewer && <ReviewerDecisions data={record.reviewer} />}
+
+      {record.endedEarly && record.endedEarly.length > 0 && <EndedEarly items={record.endedEarly} />}
 
       <div className="flex items-start gap-2.5 text-xs text-slate-600">
         <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
@@ -225,6 +242,48 @@ const OUTCOME_LABEL: Record<ReviewerHistory['decisions'][number]['outcome'], str
 };
 
 /** SRS FR-7.8: a reviewer's public decision history. Outcomes and timing only. */
+/** Projects both sides ended early by agreement, with the split (FR-6.3). Amounts only. */
+function EndedEarly({ items }: { items: NonNullable<WalletRecordSummary['endedEarly']> }) {
+  return (
+    <section aria-labelledby="ended-early" className="space-y-3">
+      <h2 id="ended-early" className="text-lg font-semibold text-slate-900">
+        Ended early by agreement
+      </h2>
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+            <tr>
+              <th scope="col" className="px-4 py-2.5">Escrow</th>
+              <th scope="col" className="px-4 py-2.5">Role</th>
+              <th scope="col" className="px-4 py-2.5 text-right">To developer</th>
+              <th scope="col" className="px-4 py-2.5 text-right">Back to client</th>
+              <th scope="col" className="px-4 py-2.5">Ended</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {items.map((e) => (
+              <tr key={`${e.reference}-${e.endedAt}`}>
+                <td className="px-4 py-2.5 font-mono text-xs text-slate-800">{e.reference}</td>
+                <td className="px-4 py-2.5 capitalize text-slate-700">{e.role}</td>
+                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
+                  {formatTokenAmount(e.developerAmount, e.tokenSymbol)}
+                </td>
+                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-900">
+                  {e.clientAmount === null ? '—' : formatTokenAmount(e.clientAmount, e.tokenSymbol)}
+                </td>
+                <td className="px-4 py-2.5 text-slate-600" suppressHydrationWarning>
+                  {new Date(e.endedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {e.txHash && <span className="ml-2 font-mono text-xs text-slate-500">{shortenTxHash(e.txHash)}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 function ReviewerDecisions({ data }: { data: ReviewerHistory }) {
   const s = data.summary;
   return (

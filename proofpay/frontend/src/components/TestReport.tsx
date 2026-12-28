@@ -110,6 +110,24 @@ export function TestReport({ report }: { report: TestReportType }) {
           Ran {new Date(report.executedAt).toLocaleString('en-US')}
         </span>
         <span className="font-mono break-all">Runner signature: {report.runnerSignature}</span>
+        {report.reportHash && (
+          <span className="w-full font-mono break-all">
+            Report hash (recorded on-chain): {report.reportHash}
+            {report.reportUri?.startsWith('ipfs://') && (
+              <>
+                {' · '}
+                <a
+                  href={`https://ipfs.io/ipfs/${report.reportUri.slice('ipfs://'.length)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-blue-700 hover:underline"
+                >
+                  Full report on IPFS
+                </a>
+              </>
+            )}
+          </span>
+        )}
       </div>
     </section>
   );

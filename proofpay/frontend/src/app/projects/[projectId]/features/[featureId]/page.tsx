@@ -3,6 +3,7 @@
 import { AlertTriangle, Check, Scale } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
+import { DeadlineExtension } from '@/components/DeadlineExtension';
 import { ReviewCountdown } from '@/components/ReviewCountdown';
 import { StatusBadge } from '@/components/StatusBadge';
 import { TestReport } from '@/components/TestReport';
@@ -406,6 +407,17 @@ export default function FeatureDetailPage() {
           </div>
         </section>
       )}
+
+      <DeadlineExtension
+        project={project}
+        feature={feature}
+        wallet={session.wallet}
+        onChanged={async (message) => {
+          await load(true);
+          setError(null);
+          setFeedback(message);
+        }}
+      />
 
       {/* Developer commit submission form */}
       {canSubmit && (

@@ -2,7 +2,15 @@ import { Router } from 'express';
 import { ethers } from 'ethers';
 import { prisma } from '../services/prisma';
 import { isValidRepoUrl } from '../services/github';
-import { assertChainFeatureState, assertEscrowTxSucceeded, isChainEnabled } from '../services/chain';
+import {
+  assertChainFeatureState,
+  assertEscrowTxSucceeded,
+  isChainEnabled,
+  readDisputeFeeHeld,
+  toTokenUnits,
+  ChainVerificationError,
+} from '../services/chain';
+import { feeOf } from '../services/fees';
 import { AppError, asyncHandler } from '../middleware/errors';
 import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
@@ -106,6 +114,9 @@ disputesRouter.post(
     }
 
     const checkIdHash = ethers.id(matchedCheck.name);
+    // FR-7.9: a client stakes the dispute fee fixed in the agreement.
+    const openedByClient = project.clientId === req.auth!.userId;
+    const feeAmount = openedByClient ? feeOf(feature.price, project.disputeFeeBps) : feeOf(feature.price, 0);
 
     const openTxHash =
       typeof body.txHash === 'string' && body.txHash.trim() ? body.txHash.trim() : null;
@@ -116,6 +127,10 @@ disputesRouter.post(
       if (!openTxHash) throw new AppError(400, 'Provide the openDispute transaction hash.');
       await assertEscrowTxSucceeded(openTxHash);
       await assertChainFeatureState(project.onChainProjectId, feature.order - 1, ['Disputed']);
+      const held = await readDisputeFeeHeld(project.onChainProjectId!, feature.order - 1);
+      if (held !== toTokenUnits(feeAmount)) {
+        throw new ChainVerificationError('The dispute fee held on-chain does not match the agreed fee.');
+      }
     }
 
     const dispute = await prisma.$transaction(async (tx) => {
@@ -134,6 +149,7 @@ disputesRouter.post(
           status: 'Open',
           openedById: req.auth!.userId,
           reviewerId: project.reviewerId,
+          feeAmount,
         },
       });
     });

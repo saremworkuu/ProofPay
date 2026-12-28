@@ -3,6 +3,7 @@
 import { Bell } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { useI18n } from '@/lib/i18n';
 import { useAuth } from '../lib/auth-context';
 import { useRouter } from '../lib/router';
 import { AppNotification } from '../lib/types';
@@ -22,6 +23,7 @@ function timeAgo(iso: string): string {
  *  review window ending, dispute, decision and payment. */
 export function NotificationBell() {
   const { session } = useAuth();
+  const { t } = useI18n();
   const { pathname, navigate } = useRouter();
   const [items, setItems] = useState<AppNotification[]>([]);
   const [unread, setUnread] = useState(0);
@@ -92,7 +94,7 @@ export function NotificationBell() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-controls="notification-panel"
-        aria-label={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+        aria-label={unread > 0 ? t('bell.unread', { n: unread }) : t('bell.title')}
         className="relative inline-flex items-center justify-center rounded-md border border-slate-300 p-2 text-slate-700 hover:bg-slate-50 min-h-[40px] min-w-[40px] cursor-pointer"
       >
         <Bell className="w-5 h-5" aria-hidden="true" />
@@ -114,20 +116,20 @@ export function NotificationBell() {
           className="absolute right-0 mt-2 w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-slate-200 bg-white shadow-lg z-50"
         >
           <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
-            <h2 className="text-sm font-semibold text-slate-900">Notifications</h2>
+            <h2 className="text-sm font-semibold text-slate-900">{t('bell.title')}</h2>
             {unread > 0 && (
               <button
                 type="button"
                 onClick={() => void markAll()}
                 className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
               >
-                Mark all as read
+                {t('bell.markAll')}
               </button>
             )}
           </div>
           {items.length === 0 ? (
             <p className="px-4 py-8 text-center text-sm text-slate-500">
-              Nothing yet. Invitations, test results, payments and disputes will show up here.
+              {t('bell.empty')}
             </p>
           ) : (
             <ul className="max-h-[26rem] overflow-y-auto divide-y divide-slate-100">
@@ -142,7 +144,7 @@ export function NotificationBell() {
                       {!n.read && (
                         <>
                           <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-blue-600" aria-hidden="true" />
-                          <span className="sr-only">Unread: </span>
+                          <span className="sr-only">{t('bell.unreadPrefix')}</span>
                         </>
                       )}
                       <span className="min-w-0">

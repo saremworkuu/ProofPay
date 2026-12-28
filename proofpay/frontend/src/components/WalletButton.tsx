@@ -1,6 +1,7 @@
 'use client';
 
 import { ChevronDown, LogOut, User } from 'lucide-react';
+import { useI18n } from '../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../lib/auth-context';
 import { Link, useRouter } from '../lib/router';
@@ -8,6 +9,7 @@ import { shortenWallet } from '../lib/wallet';
 
 export function WalletButton() {
   const { session, user, signOut } = useAuth();
+  const { t } = useI18n();
   const { navigate } = useRouter();
   const [open, setOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -28,7 +30,7 @@ export function WalletButton() {
         href="/sign-in"
         className="inline-flex items-center justify-center rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
       >
-        Sign in
+        {t('wallet.signIn')}
       </Link>
     );
   }
@@ -68,7 +70,7 @@ export function WalletButton() {
               className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900"
             >
               <User className="w-4 h-4 text-slate-400" aria-hidden="true" />
-              Profile and alerts
+              {t('wallet.profile')}
             </Link>
             <Link
               href={`/records/${session.wallet}`}
@@ -78,7 +80,7 @@ export function WalletButton() {
               <span className="w-4 h-4 inline-flex items-center justify-center text-slate-400 font-mono text-xs">
                 R
               </span>
-              Public record
+              {t('wallet.record')}
             </Link>
           </div>
           <div className="pt-1 border-t border-slate-100">
@@ -92,7 +94,7 @@ export function WalletButton() {
               className="flex w-full items-center gap-2.5 px-4 py-2 text-sm text-red-700 hover:bg-red-50 cursor-pointer"
             >
               <LogOut className="w-4 h-4" aria-hidden="true" />
-              Sign out
+              {t('wallet.signOut')}
             </button>
           </div>
         </div>

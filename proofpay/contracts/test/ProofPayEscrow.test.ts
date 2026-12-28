@@ -4,6 +4,8 @@ import { ethers } from "hardhat";
 import type { MockERC20, ProofPayEscrow } from "../typechain-types";
 
 const DAY = 86_400;
+/** Stand-in for the hash of the stored test report for a commit (SRS 5.6 rule 4). */
+const rh = (commitHash: string) => ethers.keccak256(ethers.concat([ethers.toUtf8Bytes("report:"), commitHash]));
 const FIVE_DAYS = 5 * DAY;
 const THREE_DAYS = 3 * DAY;
 
@@ -12,6 +14,7 @@ const EIP712_TYPES = {
     { name: "projectId", type: "uint256" },
     { name: "featureId", type: "uint256" },
     { name: "commitHash", type: "bytes32" },
+    { name: "reportHash", type: "bytes32" },
     { name: "passed", type: "bool" },
     { name: "nonce", type: "uint256" },
     { name: "deadline", type: "uint256" },
@@ -56,6 +59,7 @@ describe("ProofPayEscrow", function () {
         projectId,
         featureId,
         commitHash,
+        reportHash: rh(commitHash),
         passed,
         nonce,
         deadline: sigDeadline,
@@ -128,7 +132,7 @@ describe("ProofPayEscrow", function () {
         escrow.connect(stranger).setReviewerApproved(stranger.address, true)
       ).to.be.revertedWithCustomError(escrow, "OwnableUnauthorizedAccount");
       await expect(
-        escrow.connect(stranger).setAttester(stranger.address)
+        escrow.connect(stranger).proposeAttester(stranger.address)
       ).to.be.revertedWithCustomError(escrow, "OwnableUnauthorizedAccount");
       await expect(
         escrow.connect(stranger).pauseNewProjects()
@@ -143,7 +147,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
       const sig = await signTestResult(attester, projectId, 0n, commit, true, 1n, expiry);
 
-      await escrow.submitTestResult(projectId, 0n, commit, true, 1n, expiry, sig);
+      await escrow.submitTestResult(projectId, 0n, commit, rh(commit), true, 1n, expiry, sig);
 
       await expect(
         escrow.connect(owner).approveAndRelease(projectId, 0n)
@@ -238,7 +242,7 @@ describe("ProofPayEscrow", function () {
       const commit = ethers.id("commit-while-paused");
       const expiry = BigInt((await time.latest()) + DAY);
       const sig = await signTestResult(attester, projectId, 0n, commit, true, 1n, expiry);
-      await escrow.submitTestResult(projectId, 0n, commit, true, 1n, expiry, sig);
+      await escrow.submitTestResult(projectId, 0n, commit, rh(commit), true, 1n, expiry, sig);
       await expect(escrow.connect(client).approveAndRelease(projectId, 0n)).to.emit(
         escrow,
         "FeaturePaid"
@@ -298,12 +302,12 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
 
       const failSig = await signTestResult(attester, projectId, 0n, ethers.id("c1"), false, 1n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("c1"), false, 1n, expiry, failSig);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("c1"), rh(ethers.id("c1")), false, 1n, expiry, failSig);
       expect((await escrow.getFeature(projectId, 0n)).state).to.equal(1); // SubmittedFailed
       expect((await escrow.getProject(projectId)).state).to.equal(3); // Active
 
       const passSig = await signTestResult(attester, projectId, 0n, ethers.id("c2"), true, 2n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("c2"), true, 2n, expiry, passSig);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("c2"), rh(ethers.id("c2")), true, 2n, expiry, passSig);
       expect((await escrow.getFeature(projectId, 0n)).state).to.equal(2); // Passed
     });
 
@@ -317,21 +321,21 @@ describe("ProofPayEscrow", function () {
       // Forged signer
       const badSig = await signTestResult(stranger, projectId, 0n, ethers.id("c1"), true, 1n, expiry);
       await expect(
-        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), true, 1n, expiry, badSig)
+        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), rh(ethers.id("c1")), true, 1n, expiry, badSig)
       ).to.be.revertedWithCustomError(escrow, "InvalidAttestationSignature");
 
       // Expired signature
       const expired = now - 10n;
       const expSig = await signTestResult(attester, projectId, 0n, ethers.id("c1"), true, 1n, expired);
       await expect(
-        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), true, 1n, expired, expSig)
+        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), rh(ethers.id("c1")), true, 1n, expired, expSig)
       ).to.be.revertedWithCustomError(escrow, "SignatureExpired");
 
       // Replay attack
       const failSig = await signTestResult(attester, projectId, 0n, ethers.id("c1"), false, 7n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("c1"), false, 7n, expiry, failSig);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("c1"), rh(ethers.id("c1")), false, 7n, expiry, failSig);
       await expect(
-        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), false, 7n, expiry, failSig)
+        escrow.submitTestResult(projectId, 0n, ethers.id("c1"), rh(ethers.id("c1")), false, 7n, expiry, failSig)
       ).to.be.revertedWithCustomError(escrow, "NonceAlreadyUsed");
     });
   });
@@ -344,7 +348,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
 
       const sig0 = await signTestResult(attester, projectId, 0n, ethers.id("f0"), true, 1n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), true, 1n, expiry, sig0);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), rh(ethers.id("f0")), true, 1n, expiry, sig0);
 
       // Developer cannot release before review window ends
       await expect(
@@ -360,7 +364,7 @@ describe("ProofPayEscrow", function () {
       // Second feature settles after 5-day review window expires
       const expiry2 = BigInt((await time.latest()) + DAY);
       const sig1 = await signTestResult(attester, projectId, 1n, ethers.id("f1"), true, 1n, expiry2);
-      await escrow.submitTestResult(projectId, 1n, ethers.id("f1"), true, 1n, expiry2, sig1);
+      await escrow.submitTestResult(projectId, 1n, ethers.id("f1"), rh(ethers.id("f1")), true, 1n, expiry2, sig1);
       await time.increase(FIVE_DAYS + 1);
 
       await expect(
@@ -407,7 +411,7 @@ describe("ProofPayEscrow", function () {
 
       // Feature 0: passed -> disputed -> paid to developer
       const s0 = await signTestResult(attester, projectId, 0n, ethers.id("f0"), true, 1n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), true, 1n, expiry, s0);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), rh(ethers.id("f0")), true, 1n, expiry, s0);
       await escrow.connect(client).openDispute(projectId, 0n, ethers.id("tax-rounding"));
 
       // Client cannot approve while Disputed
@@ -427,7 +431,7 @@ describe("ProofPayEscrow", function () {
 
       // Feature 1: failed -> disputed -> refunded to client
       const s1 = await signTestResult(attester, projectId, 1n, ethers.id("f1"), false, 1n, expiry);
-      await escrow.submitTestResult(projectId, 1n, ethers.id("f1"), false, 1n, expiry, s1);
+      await escrow.submitTestResult(projectId, 1n, ethers.id("f1"), rh(ethers.id("f1")), false, 1n, expiry, s1);
       await escrow.connect(developer).openDispute(projectId, 1n, ethers.id("webhook-idempotency"));
 
       await expect(
@@ -444,7 +448,7 @@ describe("ProofPayEscrow", function () {
       const { projectId, p1 } = await createAgreedFundedProject(2);
       const expiry = BigInt((await time.latest()) + DAY);
       const sig = await signTestResult(attester, projectId, 0n, ethers.id("f0"), true, 1n, expiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), true, 1n, expiry, sig);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("f0"), rh(ethers.id("f0")), true, 1n, expiry, sig);
 
       await expect(
         escrow.connect(stranger).releaseAfterWindow(projectId, 0n)
@@ -462,7 +466,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
       for (const fid of [0n, 1n]) {
         const sig = await signTestResult(attester, projectId, fid, ethers.id(`f${fid}`), true, 1n, expiry);
-        await escrow.submitTestResult(projectId, fid, ethers.id(`f${fid}`), true, 1n, expiry, sig);
+        await escrow.submitTestResult(projectId, fid, ethers.id(`f${fid}`), rh(ethers.id(`f${fid}`)), true, 1n, expiry, sig);
       }
 
       await time.increase(FIVE_DAYS - 60);
@@ -487,7 +491,7 @@ describe("ProofPayEscrow", function () {
         const commit = ethers.id(`p${projectId}-f${fid}-n${nonce}`);
         const sigExpiry = await expiry();
         const sig = await signTestResult(attester, projectId, fid, commit, passed, nonce, sigExpiry);
-        return escrow.submitTestResult(projectId, fid, commit, passed, nonce, sigExpiry, sig);
+        return escrow.submitTestResult(projectId, fid, commit, rh(commit), passed, nonce, sigExpiry, sig);
       };
 
       // Project A: feature 0 passes and the client approves in time; feature 1 passes,
@@ -533,7 +537,7 @@ describe("ProofPayEscrow", function () {
       const { projectId } = await createAgreedFundedProject(1);
       const sigExpiry = BigInt((await time.latest()) + DAY);
       const sig = await signTestResult(attester, projectId, 0n, ethers.id("c"), true, 1n, sigExpiry);
-      await escrow.submitTestResult(projectId, 0n, ethers.id("c"), true, 1n, sigExpiry, sig);
+      await escrow.submitTestResult(projectId, 0n, ethers.id("c"), rh(ethers.id("c")), true, 1n, sigExpiry, sig);
       await time.increase(FIVE_DAYS + 1);
       await escrow.connect(client).approveAndRelease(projectId, 0n);
       expect((await escrow.getClientRecord(client.address)).featuresPaidOnTime).to.equal(0n);
@@ -547,7 +551,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
       const commit = ethers.id(`to-${projectId}-${fid}-${nonce}`);
       const sig = await ctx.signTestResult(ctx.attester, projectId, fid, commit, passed, nonce, expiry);
-      await ctx.escrow.submitTestResult(projectId, fid, commit, passed, nonce, expiry, sig);
+      await ctx.escrow.submitTestResult(projectId, fid, commit, rh(commit), passed, nonce, expiry, sig);
     }
 
     it("pays the developer if all checks had passed and the reviewer stays silent for 7 days", async function () {
@@ -615,7 +619,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
       const commit = ethers.id(`mc-${projectId}-${fid}`);
       const sig = await ctx.signTestResult(ctx.attester, projectId, fid, commit, true, 1n, expiry);
-      await ctx.escrow.submitTestResult(projectId, fid, commit, true, 1n, expiry, sig);
+      await ctx.escrow.submitTestResult(projectId, fid, commit, rh(commit), true, 1n, expiry, sig);
     }
 
     it("splits only the still-locked funds as both sides agreed and closes the project", async function () {
@@ -648,7 +652,7 @@ describe("ProofPayEscrow", function () {
       const expiry = BigInt((await time.latest()) + DAY);
       const sig = await signTestResult(attester, projectId, 1n, ethers.id("late"), true, 9n, expiry);
       await expect(
-        escrow.submitTestResult(projectId, 1n, ethers.id("late"), true, 9n, expiry, sig)
+        escrow.submitTestResult(projectId, 1n, ethers.id("late"), rh(ethers.id("late")), true, 9n, expiry, sig)
       ).to.be.revertedWithCustomError(escrow, "InvalidProjectState");
       await expect(escrow.connect(client).approveAndRelease(projectId, 1n)).to.be.revertedWithCustomError(
         escrow,
@@ -758,6 +762,197 @@ describe("ProofPayEscrow", function () {
         escrow,
         "InvalidFeatureState"
       );
+    });
+  });
+
+  describe("Signed report hash (SRS 5.6 rule 4)", function () {
+    it("records the signed report hash and rejects a different or empty one", async function () {
+      const ctx = await deployFixture();
+      const { escrow, attester } = ctx;
+      const { projectId } = await ctx.createAgreedFundedProject(1);
+      const commit = ethers.id("rh-commit");
+      const expiry = BigInt((await time.latest()) + DAY);
+      const sig = await ctx.signTestResult(attester, projectId, 0n, commit, true, 1n, expiry);
+
+      await expect(
+        escrow.submitTestResult(projectId, 0n, commit, ethers.id("another report"), true, 1n, expiry, sig)
+      ).to.be.revertedWithCustomError(escrow, "InvalidAttestationSignature");
+      await expect(
+        escrow.submitTestResult(projectId, 0n, commit, ethers.ZeroHash, true, 1n, expiry, sig)
+      ).to.be.revertedWithCustomError(escrow, "InvalidReportHash");
+      await expect(escrow.submitTestResult(projectId, 0n, commit, rh(commit), true, 1n, expiry, sig))
+        .to.emit(escrow, "TestResultRecorded");
+      expect(await escrow.reportHashes(projectId, 0n)).to.equal(rh(commit));
+    });
+  });
+
+  describe("Attester key change with a delay (SRS 9)", function () {
+    it("only applies a new attester after the public delay, and can be cancelled", async function () {
+      const ctx = await deployFixture();
+      const { escrow, owner, attester, stranger } = ctx;
+      const delay = Number(await escrow.ATTESTER_CHANGE_DELAY());
+
+      await expect(escrow.connect(owner).applyAttesterChange()).to.be.revertedWithCustomError(escrow, "NoPendingAttester");
+      await expect(escrow.connect(owner).proposeAttester(stranger.address)).to.emit(escrow, "AttesterChangeProposed");
+      expect(await escrow.pendingAttester()).to.equal(stranger.address);
+      await expect(escrow.connect(owner).applyAttesterChange()).to.be.revertedWithCustomError(escrow, "AttesterChangeNotReady");
+      await expect(escrow.connect(stranger).applyAttesterChange()).to.be.revertedWithCustomError(escrow, "OwnableUnauthorizedAccount");
+
+      // Until then the old key keeps working and the new one is refused.
+      const { projectId } = await ctx.createAgreedFundedProject(2);
+      const expiry = BigInt((await time.latest()) + 4 * DAY);
+      const c0 = ethers.id("ak-0");
+      const early = await ctx.signTestResult(stranger, projectId, 0n, c0, true, 1n, expiry);
+      await expect(escrow.submitTestResult(projectId, 0n, c0, rh(c0), true, 1n, expiry, early))
+        .to.be.revertedWithCustomError(escrow, "InvalidAttestationSignature");
+
+      await time.increase(delay + 1);
+      await expect(escrow.connect(owner).applyAttesterChange())
+        .to.emit(escrow, "AttesterUpdated").withArgs(attester.address, stranger.address);
+      expect(await escrow.attester()).to.equal(stranger.address);
+      expect(await escrow.pendingAttester()).to.equal(ethers.ZeroAddress);
+      const old = await ctx.signTestResult(attester, projectId, 1n, c0, true, 1n, expiry);
+      await expect(escrow.submitTestResult(projectId, 1n, c0, rh(c0), true, 1n, expiry, old))
+        .to.be.revertedWithCustomError(escrow, "InvalidAttestationSignature");
+      await escrow.submitTestResult(projectId, 0n, c0, rh(c0), true, 1n, expiry, early);
+
+      await escrow.connect(owner).proposeAttester(attester.address);
+      await expect(escrow.connect(owner).cancelAttesterChange()).to.emit(escrow, "AttesterChangeCancelled");
+      await time.increase(delay + 1);
+      await expect(escrow.connect(owner).applyAttesterChange()).to.be.revertedWithCustomError(escrow, "NoPendingAttester");
+    });
+  });
+
+  describe("Platform fee with a cap (SRS 5.6 rule 6)", function () {
+    async function pass(ctx: Awaited<ReturnType<typeof deployFixture>>, projectId: bigint, fid: bigint) {
+      const expiry = BigInt((await time.latest()) + DAY);
+      const commit = ethers.id(`fee-${projectId}-${fid}`);
+      const sig = await ctx.signTestResult(ctx.attester, projectId, fid, commit, true, 1n, expiry);
+      await ctx.escrow.submitTestResult(projectId, fid, commit, rh(commit), true, 1n, expiry, sig);
+    }
+
+    it("is 0 by default, capped, and fixed per project when it is created", async function () {
+      const ctx = await deployFixture();
+      const { escrow, token, owner, client, developer, stranger } = ctx;
+      expect(await escrow.platformFeeBps()).to.equal(0);
+      await expect(escrow.connect(owner).setPlatformFee(501, stranger.address))
+        .to.be.revertedWithCustomError(escrow, "FeeAboveCap").withArgs(500);
+      await expect(escrow.connect(stranger).setPlatformFee(100, stranger.address))
+        .to.be.revertedWithCustomError(escrow, "OwnableUnauthorizedAccount");
+
+      const before = await ctx.createAgreedFundedProject(2); // created at 0%
+      await expect(escrow.connect(owner).setPlatformFee(200, stranger.address))
+        .to.emit(escrow, "PlatformFeeUpdated").withArgs(200, stranger.address);
+      const after = await ctx.createAgreedFundedProject(2); // created at 2%
+      expect(await escrow.projectPlatformFeeBps(before.projectId)).to.equal(0);
+      expect(await escrow.projectPlatformFeeBps(after.projectId)).to.equal(200);
+
+      await pass(ctx, before.projectId, 0n);
+      await expect(escrow.connect(client).approveAndRelease(before.projectId, 0n))
+        .to.changeTokenBalances(token, [developer, stranger], [before.p1, 0n]);
+
+      await pass(ctx, after.projectId, 0n);
+      const fee = (after.p1 * 200n) / 10_000n;
+      const release = escrow.connect(client).approveAndRelease(after.projectId, 0n);
+      await expect(release).to.changeTokenBalances(token, [escrow, developer, stranger], [-after.p1, after.p1 - fee, fee]);
+      await expect(release).to.emit(escrow, "PlatformFeeCharged").withArgs(after.projectId, 0n, fee);
+    });
+  });
+
+  describe("Dispute fee (FR-7.9)", function () {
+    async function setup(featureCount = 2) {
+      const ctx = await deployFixture();
+      await ctx.escrow.connect(ctx.owner).setDisputeFee(200); // 2%
+      const proj = await ctx.createAgreedFundedProject(featureCount);
+      const expiry = BigInt((await time.latest()) + DAY);
+      for (let fid = 0n; fid < BigInt(featureCount); fid++) {
+        const commit = ethers.id(`df-${fid}`);
+        const sig = await ctx.signTestResult(ctx.attester, proj.projectId, fid, commit, true, 1n, expiry);
+        await ctx.escrow.submitTestResult(proj.projectId, fid, commit, rh(commit), true, 1n, expiry, sig);
+      }
+      return { ...ctx, ...proj };
+    }
+
+    it("is capped and only charged to a client who opens a dispute", async function () {
+      const { escrow, token, owner, client, developer, projectId, p1, p2 } = await setup();
+      await expect(escrow.connect(owner).setDisputeFee(1001)).to.be.revertedWithCustomError(escrow, "FeeAboveCap");
+      const fee = (p1 * 200n) / 10_000n;
+      const open = escrow.connect(client).openDispute(projectId, 0n, ethers.id("check"));
+      await expect(open).to.changeTokenBalances(token, [client, escrow], [-fee, fee]);
+      await expect(open).to.emit(escrow, "DisputeFeePaid").withArgs(projectId, 0n, fee);
+      expect(await escrow.disputeFeeHeld(projectId, 0n)).to.equal(fee);
+      void p2;
+      await expect(escrow.connect(developer).openDispute(projectId, 1n, ethers.id("check")))
+        .to.changeTokenBalances(token, [developer, escrow], [0n, 0n]);
+    });
+
+    it("goes to the developer when the reviewer rejects the dispute, back to the client otherwise", async function () {
+      const { escrow, token, client, developer, reviewer, projectId, p1, p2 } = await setup();
+      const fee1 = (p1 * 200n) / 10_000n;
+      const fee2 = (p2 * 200n) / 10_000n;
+      await escrow.connect(client).openDispute(projectId, 0n, ethers.id("a"));
+      await escrow.connect(client).openDispute(projectId, 1n, ethers.id("b"));
+
+      await expect(escrow.connect(reviewer).resolveDispute(projectId, 0n, true))
+        .to.changeTokenBalances(token, [developer, client, escrow], [p1 + fee1, 0n, -(p1 + fee1)]);
+      await expect(escrow.connect(reviewer).resolveDispute(projectId, 1n, false))
+        .to.changeTokenBalances(token, [developer, client, escrow], [0n, p2 + fee2, -(p2 + fee2)]);
+      expect(await token.balanceOf(await escrow.getAddress())).to.equal(0n);
+    });
+
+    it("is returned to the client when the reviewer times out or both sides end the project", async function () {
+      const { escrow, token, client, developer, stranger, projectId, p1, p2 } = await setup();
+      const fee1 = (p1 * 200n) / 10_000n;
+      const fee2 = (p2 * 200n) / 10_000n;
+      await escrow.connect(client).openDispute(projectId, 0n, ethers.id("a"));
+      await escrow.connect(client).openDispute(projectId, 1n, ethers.id("b"));
+      await time.increase(7 * DAY + 1);
+      await expect(escrow.connect(stranger).applyReviewerTimeout(projectId, 0n))
+        .to.changeTokenBalances(token, [developer, client], [p1, fee1]);
+
+      await escrow.connect(developer).proposeMutualCancel(projectId, 100n);
+      await expect(escrow.connect(client).acceptMutualCancel(projectId, 100n))
+        .to.changeTokenBalances(token, [developer, client, escrow], [100n, p2 - 100n + fee2, -(p2 + fee2)]);
+      expect(await token.balanceOf(await escrow.getAddress())).to.equal(0n);
+    });
+  });
+
+  describe("Deadline extension (FR-6.4)", function () {
+    it("lets the developer ask and the client accept or refuse; reclaim follows the new deadline", async function () {
+      const ctx = await deployFixture();
+      const { escrow, client, developer, stranger } = ctx;
+      const { projectId, deadline } = await ctx.createAgreedFundedProject(2);
+      const later = deadline + BigInt(5 * DAY);
+
+      await expect(escrow.connect(client).requestDeadlineExtension(projectId, 0n, later))
+        .to.be.revertedWithCustomError(escrow, "UnauthorizedRole");
+      await expect(escrow.connect(developer).requestDeadlineExtension(projectId, 0n, deadline))
+        .to.be.revertedWithCustomError(escrow, "InvalidExtension");
+      await expect(escrow.connect(client).respondDeadlineExtension(projectId, 0n, later, true))
+        .to.be.revertedWithCustomError(escrow, "NoExtensionRequest");
+
+      await expect(escrow.connect(developer).requestDeadlineExtension(projectId, 0n, later))
+        .to.emit(escrow, "DeadlineExtensionRequested").withArgs(projectId, 0n, later);
+      await expect(escrow.connect(developer).respondDeadlineExtension(projectId, 0n, later, true))
+        .to.be.revertedWithCustomError(escrow, "UnauthorizedRole");
+      await expect(escrow.connect(client).respondDeadlineExtension(projectId, 0n, later + 1n, true))
+        .to.be.revertedWithCustomError(escrow, "ExtensionMismatch");
+      await expect(escrow.connect(client).respondDeadlineExtension(projectId, 0n, later, true))
+        .to.emit(escrow, "DeadlineExtensionAnswered").withArgs(projectId, 0n, later, true);
+      expect((await escrow.getFeature(projectId, 0n)).deadline).to.equal(later);
+      expect(await escrow.extensionRequests(projectId, 0n)).to.equal(0n);
+
+      // Refused: the deadline stays.
+      await escrow.connect(developer).requestDeadlineExtension(projectId, 1n, later);
+      await escrow.connect(client).respondDeadlineExtension(projectId, 1n, later, false);
+      expect((await escrow.getFeature(projectId, 1n)).deadline).to.equal(deadline);
+
+      // After the old deadline plus grace, only the feature that was not extended can be reclaimed.
+      await time.increaseTo(deadline + BigInt(THREE_DAYS) + 1n);
+      await escrow.connect(client).reclaimOverdue(projectId, 1n);
+      await expect(escrow.connect(client).reclaimOverdue(projectId, 0n))
+        .to.be.revertedWithCustomError(escrow, "GracePeriodNotElapsed");
+      void stranger;
     });
   });
 });

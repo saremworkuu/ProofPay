@@ -6,7 +6,10 @@ export const PROOFPAY_ESCROW_ABI = [
   'function acceptProject(uint256 projectId)',
   'function declineProject(uint256 projectId)',
   'function fundProject(uint256 projectId)',
-  'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
+  'function submitTestResult(uint256 projectId, uint256 featureId, bytes32 commitHash, bytes32 reportHash, bool passed, uint256 nonce, uint256 deadline, bytes signature)',
+  'function requestDeadlineExtension(uint256 projectId, uint256 featureId, uint256 newDeadline)',
+  'function respondDeadlineExtension(uint256 projectId, uint256 featureId, uint256 newDeadline, bool accept)',
+  'function projectDisputeFeeBps(uint256 projectId) view returns (uint16)',
   'function approveAndRelease(uint256 projectId, uint256 featureId)',
   'function releaseAfterWindow(uint256 projectId, uint256 featureId)',
   'function reclaimOverdue(uint256 projectId, uint256 featureId)',
@@ -30,6 +33,16 @@ export function formatTokenAmount(amount: number, symbol = 'tUSDC'): string {
     maximumFractionDigits: 2,
   }).format(amount);
   return `${formatted} ${symbol}`;
+}
+
+/** Basis points as a percentage: 200 -> "2%", 0 -> "0%". */
+export function formatBps(bps: number): string {
+  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(bps / 100)}%`;
+}
+
+/** Same rounding as the contract: token units (6 decimals) * bps / 10000, rounded down. */
+export function feeAmount(amount: number, bps: number): number {
+  return Math.floor((Math.round(amount * 1e6) * bps) / 10_000) / 1e6;
 }
 
 export function toTestnetUnits(amount: number, decimals = 6): string {

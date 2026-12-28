@@ -1,6 +1,7 @@
 'use client';
 
 import { ShieldCheck } from 'lucide-react';
+import { ChainSettingsPanel } from '@/components/ChainSettingsPanel';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
@@ -170,6 +171,8 @@ export default function AdminControlsPage() {
           Pausing only blocks <span className="font-semibold text-slate-900">new</span> agreements from being created. Funded and active projects continue accepting commits, test reports, approvals, releases, reclaims, and reviewer rulings normally.
         </p>
       </div>
+
+      <ChainSettingsPanel />
     </div>
   );
 }

@@ -5,6 +5,8 @@ import { useState } from 'react';
 import { DEMO_WALLETS } from '../lib/api';
 import { IS_BACKEND } from '../lib/config';
 import { useAuth } from '../lib/auth-context';
+import { useI18n } from '../lib/i18n';
+import { LanguageSwitch } from './LanguageSwitch';
 import { Link, useRouter } from '../lib/router';
 import { NotificationBell } from './NotificationBell';
 import { WalletButton } from './WalletButton';
@@ -12,11 +14,12 @@ import { WalletButton } from './WalletButton';
 export function Header() {
   const { pathname } = useRouter();
   const { session } = useAuth();
+  const { t } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const navItems = [
-    { href: '/projects', label: 'Projects' },
-    { href: '/reviewer', label: 'Reviewer' },
+    { href: '/projects', label: t('nav.projects') },
+    { href: '/reviewer', label: t('nav.reviewer') },
     {
       // Mock mode falls back to a demo record; with the backend, sign in to see yours.
       href: session.wallet
@@ -24,10 +27,10 @@ export function Header() {
         : IS_BACKEND
           ? '/sign-in'
           : `/records/${DEMO_WALLETS.developer}`,
-      label: 'Records',
+      label: t('nav.records'),
       matchPrefix: '/records',
     },
-    { href: '/profile', label: 'Profile' },
+    { href: '/profile', label: t('nav.profile') },
   ];
 
   const isActive = (item: (typeof navItems)[number]) => {
@@ -68,6 +71,9 @@ export function Header() {
 
         {/* Zone 3: 1 primary action (+ mobile menu toggle on small screens) */}
         <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden sm:block">
+            <LanguageSwitch />
+          </div>
           <NotificationBell />
           <div className="hidden md:block">
             <WalletButton />
@@ -76,7 +82,7 @@ export function Header() {
             type="button"
             onClick={() => setMobileOpen((prev) => !prev)}
             className="md:hidden inline-flex items-center justify-center rounded-md border border-slate-300 p-2 text-slate-700 hover:bg-slate-50 min-h-[44px] min-w-[44px] cursor-pointer"
-            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-label={mobileOpen ? t('nav.closeMenu') : t('nav.openMenu')}
             aria-expanded={mobileOpen}
           >
             {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -100,8 +106,9 @@ export function Header() {
               </Link>
             ))}
           </nav>
-          <div className="mt-4 pt-3 border-t border-slate-100">
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <WalletButton />
+            <LanguageSwitch />
           </div>
         </div>
       )}

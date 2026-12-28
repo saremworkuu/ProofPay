@@ -2,8 +2,11 @@
 
 import { Check, ExternalLink, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { DeleteProfileData } from '@/components/DeleteProfileData';
+import { GithubLink } from '@/components/GithubLink';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { IS_BACKEND } from '@/lib/config';
 import { Link } from '@/lib/router';
 import { NotificationSettings, UserRole } from '@/lib/types';
 import { shortenWallet } from '@/lib/wallet';
@@ -126,19 +129,23 @@ export default function ProfilePage() {
               />
             </div>
 
-            <div>
-              <label htmlFor="prof-github" className="block text-sm font-medium text-slate-800 mb-1.5">
-                GitHub link
-              </label>
-              <input
-                id="prof-github"
-                type="url"
-                value={githubUrl}
-                onChange={(e) => setGithubUrl(e.target.value)}
-                placeholder="https://github.com/username"
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-              />
-            </div>
+            {IS_BACKEND && user ? (
+              <GithubLink user={user} onChanged={refreshUser} />
+            ) : (
+              <div>
+                <label htmlFor="prof-github" className="block text-sm font-medium text-slate-800 mb-1.5">
+                  GitHub link
+                </label>
+                <input
+                  id="prof-github"
+                  type="url"
+                  value={githubUrl}
+                  onChange={(e) => setGithubUrl(e.target.value)}
+                  placeholder="https://github.com/username"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+            )}
           </div>
 
           <div>
@@ -242,6 +249,8 @@ export default function ProfilePage() {
           )}
         </div>
       </form>
+
+      <DeleteProfileData wallet={session.wallet} onDeleted={refreshUser} />
 
       <section className="rounded-lg border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div className="flex items-start gap-3">

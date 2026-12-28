@@ -7,6 +7,7 @@
  *   npm run e2e -- --keep  leave the stack running afterwards for the web app
  */
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -82,6 +83,15 @@ async function main() {
     // Notification emails are printed instead of sent; the story checks the emailed flag (FR-9.2).
     EMAIL_PROVIDER: 'console',
     APP_URL: 'http://localhost:3000',
+    // Full test reports are stored here, outside the repository (SRS 3).
+    REPORT_STORAGE: 'local',
+    REPORT_STORAGE_DIR: path.join(os.tmpdir(), 'proofpay-e2e-reports'),
+    // GitHub sign-in (FR-1.5) against a stand-in GitHub that story.ts runs on this port.
+    GITHUB_OAUTH_CLIENT_ID: 'e2e-github-client',
+    GITHUB_OAUTH_CLIENT_SECRET: 'e2e-github-secret',
+    GITHUB_OAUTH_REDIRECT_URL: 'http://localhost:3000/profile/github',
+    GITHUB_OAUTH_BASE: 'http://127.0.0.1:4556',
+    GITHUB_API_BASE: 'http://127.0.0.1:4556',
   };
   await start('backend (:4000)', process.execPath, [path.join(ROOT, 'backend/node_modules/tsx/dist/cli.mjs'), 'src/server.ts'], path.join(ROOT, 'backend'), /listening/, backendEnv);
 

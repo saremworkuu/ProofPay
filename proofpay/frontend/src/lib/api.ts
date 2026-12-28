@@ -1,4 +1,4 @@
-import { generateMockTxHash } from './contract';
+import { feeAmount, generateMockTxHash } from './contract';
 import { IS_BACKEND } from './config';
 import { httpApi } from './http-api';
 import { buildLoginMessage, generateNonce } from './wallet';
@@ -11,6 +11,7 @@ import {
 } from './mock-data';
 import {
   AppNotification,
+  ChainSettingsInfo,
   Dispute,
   DisputeStatus,
   Feature,
@@ -35,6 +36,15 @@ const DAY_MS = 86_400_000;
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
+
+/** Demo-mode fees: the same defaults the deploy script sets (SRS 5.6 rule 6, FR-7.9). */
+const MOCK_CHAIN_SETTINGS: ChainSettingsInfo = {
+  chainEnabled: false,
+  platformFeeBps: 0,
+  maxPlatformFeeBps: 500,
+  disputeFeeBps: 200,
+  maxDisputeFeeBps: 1000,
+};
 
 function readDb(): ProofPayDatabase {
   if (typeof window === 'undefined') return clone(INITIAL_MOCK_DB);
@@ -363,6 +373,57 @@ const mockApi = {
     return findUser(readDb(), wallet);
   },
 
+  // ----- GitHub link (FR-1.5) and profile deletion (SRS 6.3) -----
+
+  async startGithubLink(): Promise<string> {
+    throw new Error('Linking a GitHub account needs the real backend (it signs you in on github.com).');
+  },
+
+  async completeGithubLink(_code: string, _state: string): Promise<UserProfile> {
+    throw new Error('Linking a GitHub account needs the real backend.');
+  },
+
+  async unlinkGithub(wallet: string): Promise<UserProfile> {
+    const db = readDb();
+    const user = db.users[wallet.toLowerCase()];
+    if (!user) throw new Error('User not found.');
+    user.githubLogin = undefined;
+    user.githubVerifiedAt = undefined;
+    user.githubUrl = '';
+    writeDb(db);
+    return user;
+  },
+
+  async deleteProfileData(wallet: string): Promise<UserProfile> {
+    const db = readDb();
+    const key = wallet.toLowerCase();
+    const user = db.users[key];
+    if (!user) throw new Error('User not found.');
+    db.users[key] = {
+      ...user,
+      displayName: `${wallet.slice(0, 6)}...${wallet.slice(-4)}`,
+      bio: '',
+      skills: [],
+      githubUrl: '',
+      githubLogin: undefined,
+      githubVerifiedAt: undefined,
+      avatarUrl: undefined,
+      reviewerSpecialty: undefined,
+      notifications: {
+        email: '',
+        emailEnabled: false,
+        onSubmission: true,
+        onTestResult: true,
+        onReviewWindowEnding: true,
+        onDisputeOpened: true,
+        onPaymentReleased: true,
+      },
+    };
+    if (db.notifications) delete db.notifications[key];
+    writeDb(db);
+    return db.users[key];
+  },
+
   async upsertProfile(
     wallet: string,
     data: Partial<UserProfile> & { displayName: string; role: UserRole }
@@ -486,6 +547,8 @@ const mockApi = {
       developerAccepted: false,
       budget: declaredBudget,
       lockedAmount: 0,
+      platformFeeBps: MOCK_CHAIN_SETTINGS.platformFeeBps,
+      disputeFeeBps: MOCK_CHAIN_SETTINGS.disputeFeeBps,
       createdAt: nowIso,
       updatedAt: nowIso,
       changeRequests: [],
@@ -907,6 +970,10 @@ const mockApi = {
       evidenceUrl: input.evidenceUrl?.trim() || undefined,
       status: DisputeStatus.Open,
       createdAt: new Date().toISOString(),
+      feeAmount:
+        project.clientWallet.toLowerCase() === w
+          ? feeAmount(feature.price, project.disputeFeeBps ?? MOCK_CHAIN_SETTINGS.disputeFeeBps)
+          : 0,
     };
 
     feature.state = FeatureState.Disputed;
@@ -915,6 +982,85 @@ const mockApi = {
     project.updatedAt = new Date().toISOString();
     writeDb(db);
     return dispute;
+  },
+
+  // ----- deadline extension (FR-6.4), same rules as the contract -----
+
+  async requestDeadlineExtension(
+    actorWallet: string,
+    projectId: string,
+    featureId: string,
+    newDeadline: string,
+    reason: string
+  ): Promise<Feature> {
+    const db = readDb();
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    if (project.developerWallet.toLowerCase() !== actorWallet.toLowerCase()) {
+      throw new Error('Only the developer can ask for more time.');
+    }
+    if (project.state !== ProjectState.Funded && project.state !== ProjectState.Active) {
+      throw new Error('Deadlines can only be extended while the project is funded.');
+    }
+    const feature = project.features.find((f) => f.id === featureId);
+    if (!feature) throw new Error('Feature not found.');
+    if (feature.state !== FeatureState.Pending && feature.state !== FeatureState.SubmittedFailed) {
+      throw new Error('Only an unfinished feature can get a later deadline.');
+    }
+    const ms = new Date(newDeadline).getTime();
+    if (!Number.isFinite(ms) || ms <= new Date(feature.deadline).getTime() || ms <= Date.now()) {
+      throw new Error('The new deadline must be later than the current one and in the future.');
+    }
+    feature.extensionRequest = {
+      newDeadline: new Date(ms).toISOString(),
+      reason: reason.trim() || undefined,
+      requestedAt: new Date().toISOString(),
+    };
+    pushNotice(db, [project.clientWallet], actorWallet, {
+      kind: 'Extension',
+      title: `More time requested: ${feature.title}`,
+      body: `The developer asked to move the deadline to ${new Date(ms).toUTCString()}.`,
+      link: `/projects/${project.id}/features/${feature.id}`,
+    });
+    writeDb(db);
+    return feature;
+  },
+
+  async respondDeadlineExtension(
+    actorWallet: string,
+    projectId: string,
+    featureId: string,
+    accept: boolean
+  ): Promise<Feature> {
+    const db = readDb();
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) throw new Error('Project not found.');
+    if (project.clientWallet.toLowerCase() !== actorWallet.toLowerCase()) {
+      throw new Error('Only the client can accept or refuse more time.');
+    }
+    const feature = project.features.find((f) => f.id === featureId);
+    if (!feature?.extensionRequest) throw new Error('There is no open request for more time.');
+    const requested = feature.extensionRequest.newDeadline;
+    if (accept) feature.deadline = requested;
+    feature.extensionRequest = null;
+    pushNotice(db, [project.developerWallet], actorWallet, {
+      kind: 'Extension',
+      title: `${accept ? 'Extension accepted' : 'Extension refused'}: ${feature.title}`,
+      body: accept ? `The new deadline is ${new Date(requested).toUTCString()}.` : 'The original deadline stays.',
+      link: `/projects/${project.id}/features/${feature.id}`,
+    });
+    writeDb(db);
+    return feature;
+  },
+
+  // ----- fees, attester and stored reports (NFR-9, SRS 3, SRS 9) -----
+
+  async getChainSettings(): Promise<ChainSettingsInfo> {
+    return { ...MOCK_CHAIN_SETTINGS };
+  },
+
+  async getStoredReport(_reportHash: string): Promise<{ reportUri: string | null; report: Record<string, unknown> }> {
+    throw new Error('Stored reports are only available with the real backend.');
   },
 
   // ----- notifications (FR-9.1) -----
@@ -1151,6 +1297,17 @@ const mockApi = {
       tokenSymbol: 'tUSDC',
       onTimeDeliveryRate: submittedTotal > 0 ? Math.round((onTimeCount / submittedTotal) * 100) : 100,
       history,
+      endedEarly: involved
+        .filter((p) => p.state === ProjectState.Cancelled && p.cancelProposal?.acceptedAt)
+        .map((p) => ({
+          reference: `Escrow #${p.id.slice(-6).toUpperCase()}`,
+          role: p.clientWallet.toLowerCase() === w ? ('client' as const) : ('developer' as const),
+          developerAmount: p.cancelProposal!.developerAmount,
+          clientAmount: p.cancelProposal!.lockedAmount - p.cancelProposal!.developerAmount,
+          tokenSymbol: p.tokenSymbol,
+          endedAt: p.cancelProposal!.acceptedAt!,
+          txHash: p.cancelProposal!.txHash,
+        })),
       reviewer: mockReviewerHistory(db, w),
     };
   },

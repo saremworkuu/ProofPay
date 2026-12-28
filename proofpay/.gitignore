@@ -9,3 +9,6 @@ artifacts
 cache
 typechain-types
 *.log
+
+# Test reports stored by the backend (REPORT_STORAGE_DIR default)
+backend/data

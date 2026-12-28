@@ -6,6 +6,7 @@ import { DisputeForm } from '@/components/DisputeForm';
 import { StatusBadge } from '@/components/StatusBadge';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { feeAmount, formatBps, formatTokenAmount } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
 import { Link, useRouter } from '@/lib/router';
 import { Feature, FeatureState, Project } from '@/lib/types';
@@ -114,12 +115,24 @@ export default function DisputeFeaturePage() {
           Disputes can only be opened when a feature is in Passed or Submitted (tests failed) state. Current state: {feature.state}.
         </div>
       ) : (
+        <>
+        {project.clientWallet.toLowerCase() === w && (project.disputeFeeBps ?? 0) > 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Opening a dispute holds a fee of{' '}
+            <span className="font-mono font-semibold">
+              {formatTokenAmount(feeAmount(feature.price, project.disputeFeeBps ?? 0), project.tokenSymbol)}
+            </span>{' '}
+            ({formatBps(project.disputeFeeBps ?? 0)} of this feature, as agreed). You get it back unless the reviewer rules
+            against you; then it goes to the developer.
+          </div>
+        )}
         <DisputeForm
           feature={feature}
           onSubmit={handleSubmit}
           submitting={submitting}
           error={error}
         />
+        </>
       )}
     </div>
   );

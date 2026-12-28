@@ -10,7 +10,7 @@ import { ChainSetupPanel } from '@/components/ChainSetupPanel';
 import { MutualCancelPanel } from '@/components/MutualCancelPanel';
 import { api, getOpenLockedAmount, getProjectBudget, getProjectReleased } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
-import { formatTokenAmount, shortenTxHash } from '@/lib/contract';
+import { formatBps, formatTokenAmount, shortenTxHash } from '@/lib/contract';
 import { useRefreshKey } from '@/lib/refresh-context';
 import { Link } from '@/lib/router';
 import { Project, ProjectState, UserProfile } from '@/lib/types';
@@ -229,6 +229,16 @@ export default function ProjectDetailPage() {
               <span className="tabular-nums">{project.reviewWindowDays}-day review window</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">{project.gracePeriodDays}-day grace period</span>
+              {project.platformFeeBps !== undefined && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">Platform fee {formatBps(project.platformFeeBps)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums" title="Paid by a client who opens a dispute; returned unless the reviewer rules against them">
+                    Dispute fee {formatBps(project.disputeFeeBps ?? 0)} of the feature
+                  </span>
+                </>
+              )}
             </div>
           </div>
 

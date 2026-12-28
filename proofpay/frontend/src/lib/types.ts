@@ -88,6 +88,9 @@ export interface UserProfile {
   skills: string[];
   bio: string;
   githubUrl: string;
+  /** FR-1.5: GitHub username proven by signing in with GitHub (backend mode). */
+  githubLogin?: string;
+  githubVerifiedAt?: string;
   avatarUrl?: string;
   onboarded: boolean;
   reviewerApproved?: boolean;
@@ -122,6 +125,10 @@ export interface TestReport {
   totalDurationMs: number;
   runnerSignature: string;
   checks: TestCheckResult[];
+  /** keccak256 of the full stored report; signed by the attester and recorded on-chain (SRS 5.6). */
+  reportHash?: string;
+  /** Where the full report is stored: local:<hash> or ipfs://<cid> (SRS 3). */
+  reportUri?: string;
 }
 
 export interface Feature {
@@ -144,6 +151,8 @@ export interface Feature {
   settledAt?: string;
   /** Agreement fingerprint stored on-chain (backend mode). */
   specHash?: string;
+  /** FR-6.4: a later deadline the developer asked for, waiting for the client. */
+  extensionRequest?: { newDeadline: string; reason?: string; requestedAt: string } | null;
 }
 
 export interface ChangeRequestNote {
@@ -193,6 +202,24 @@ export interface Project {
   /** Escrow contract project id once registered on-chain (backend mode). */
   onChainProjectId?: string;
   cancelProposal?: CancelProposal | null;
+  /** Fees fixed in the agreement, in basis points (100 = 1%). SRS 5.6 rule 6, FR-7.9. */
+  platformFeeBps?: number;
+  disputeFeeBps?: number;
+}
+
+/** Fees for new projects, their caps, and the attester key (NFR-9, SRS 9). */
+export interface ChainSettingsInfo {
+  chainEnabled: boolean;
+  platformFeeBps: number;
+  maxPlatformFeeBps: number;
+  disputeFeeBps: number;
+  maxDisputeFeeBps: number;
+  attester?: string;
+  pendingAttester?: string | null;
+  attesterChangeAvailableAt?: number | null;
+  attesterChangeDelaySeconds?: number;
+  feeRecipient?: string;
+  contract?: string;
 }
 
 export interface Dispute {
@@ -218,6 +245,8 @@ export interface Dispute {
   resolvedAt?: string;
   /** After this, the 7-day fallback rule can be applied (FR-7.7). Defaults to createdAt + 7 days. */
   reviewerDeadline?: string;
+  /** FR-7.9: fee the client staked to open the dispute (0 if the developer opened it). */
+  feeAmount?: number;
 }
 
 export interface SessionState {
@@ -262,6 +291,16 @@ export interface WalletRecordSummary {
   totalValueRefunded: number;
   tokenSymbol: string;
   onTimeDeliveryRate: number;
+  /** Projects both sides ended early, with the agreed split (FR-6.3). */
+  endedEarly?: Array<{
+    reference: string;
+    role: 'client' | 'developer';
+    developerAmount: number;
+    clientAmount: number | null;
+    tokenSymbol: string;
+    endedAt: string;
+    txHash?: string;
+  }>;
   history: Array<{
     id: string;
     escrowRef: string;

@@ -10,8 +10,10 @@ import {
   readChainCancelProposal,
   readChainFeature,
   readChainProject,
+  readProjectFees,
   toTokenUnits,
 } from '../services/chain';
+import { currentFeeTerms } from '../services/fees';
 import { isValidRepoUrl } from '../services/github';
 import { notifyEvents } from '../services/notifications';
 import { AppError, asyncHandler } from '../middleware/errors';
@@ -137,8 +139,8 @@ export function serializeProject(project: any) {
 }
 
 const projectInclude = {
-  client: { select: { id: true, wallet: true, displayName: true, githubUrl: true } },
-  developer: { select: { id: true, wallet: true, displayName: true, githubUrl: true } },
+  client: { select: { id: true, wallet: true, displayName: true, githubUrl: true, githubLogin: true } },
+  developer: { select: { id: true, wallet: true, displayName: true, githubUrl: true, githubLogin: true } },
   reviewer: {
     select: { id: true, wallet: true, displayName: true, reviewerSpecialty: true },
   },
@@ -287,10 +289,14 @@ projectsRouter.post(
       typeof body.onChainProjectId === 'string' && /^\d+$/.test(body.onChainProjectId.trim())
         ? body.onChainProjectId.trim()
         : null;
+    // NFR-9: the fees are part of what both sides agree to; the contract fixes the same ones.
+    const fees = await currentFeeTerms();
 
     const project = await prisma.project.create({
       data: {
         onChainProjectId,
+        platformFeeBps: fees.platformFeeBps,
+        disputeFeeBps: fees.disputeFeeBps,
         title,
         summary,
         repoUrl,
@@ -578,6 +584,14 @@ projectsRouter.post(
         featureSpecHashes: project.features.map((f) => f.specHash),
       });
       if (mismatch) throw new AppError(409, mismatch, 'AGREEMENT_MISMATCH');
+      const chainFees = await readProjectFees(onChainProjectId);
+      if (chainFees.platformFeeBps !== project.platformFeeBps || chainFees.disputeFeeBps !== project.disputeFeeBps) {
+        throw new AppError(
+          409,
+          'The contract fees changed after both sides agreed. Start a new agreement so both sides see the new fees.',
+          'FEES_CHANGED'
+        );
+      }
     }
 
     const updated = await prisma.project.update({

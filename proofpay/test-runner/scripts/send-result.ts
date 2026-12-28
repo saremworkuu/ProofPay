@@ -32,6 +32,9 @@ export function assertReportIntact(report: TestReport): void {
 
 export function toBackendPayload(report: TestReport, nonce: bigint) {
   return {
+    // The whole report: the backend re-hashes it, stores it, and the attester signs
+    // that hash, which the contract records (SRS 3, SRS 5.6 rule 4).
+    report,
     repoUrl: report.repoUrl,
     commitHash: report.commitHash,
     resolvedCommit: report.resolvedCommit,

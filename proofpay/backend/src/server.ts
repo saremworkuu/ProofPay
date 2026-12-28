@@ -8,6 +8,8 @@ import { featuresRouter } from './routes/features';
 import { disputesRouter } from './routes/disputes';
 import { recordsRouter } from './routes/records';
 import { notificationsRouter } from './routes/notifications';
+import { settingsRouter } from './routes/settings';
+import { reportsRouter } from './routes/reports';
 import { startSweeper } from './services/sweeper';
 import { errorHandler } from './middleware/errors';
 
@@ -54,6 +56,8 @@ app.use('/api/projects', featuresRouter);
 app.use('/api/disputes', disputesRouter);
 app.use('/api/records', recordsRouter);
 app.use('/api/notifications', notificationsRouter);
+app.use('/api/settings', settingsRouter);
+app.use('/api/reports', reportsRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Endpoint not found.', code: 'NOT_FOUND' });

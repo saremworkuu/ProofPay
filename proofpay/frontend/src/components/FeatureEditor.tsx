@@ -1,6 +1,7 @@
 'use client';
 
 import { Lock, Plus, Trash2 } from 'lucide-react';
+import { FEATURE_TEMPLATES } from '../lib/templates';
 import { TestCheckSpec } from '../lib/types';
 
 export interface EditableFeatureDraft {
@@ -51,6 +52,28 @@ export function FeatureEditor({
             command: 'npm test -- feature.spec.ts',
           },
         ],
+      },
+    ]);
+  };
+
+  // FR-2.8: add a ready-made feature with suggested checks. A single untouched
+  // blank feature is replaced instead of kept.
+  const addTemplate = (key: string) => {
+    const t = FEATURE_TEMPLATES.find((x) => x.key === key);
+    if (!t) return;
+    const stamp = Date.now().toString(36);
+    const blank = (f: EditableFeatureDraft) => !f.title.trim() && !f.description.trim() && f.checks.every((c) => !c.name.trim());
+    const keep = features.length === 1 && blank(features[0]) ? [] : features;
+    const deadline = new Date(Date.now() + (keep.length + 1) * 7 * 86_400_000).toISOString().slice(0, 10);
+    onChange([
+      ...keep,
+      {
+        id: `feat-draft-${stamp}-${t.key}`,
+        title: t.title,
+        description: t.description,
+        price: t.price,
+        deadline,
+        checks: t.checks.map((c, i) => ({ ...c, id: `check-${stamp}-${i}` })),
       },
     ]);
   };
@@ -286,14 +309,34 @@ export function FeatureEditor({
 
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
         {!locked ? (
-          <button
-            type="button"
-            onClick={addFeature}
-            className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[40px]"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            Add another feature
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={addFeature}
+              className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 cursor-pointer min-h-[40px]"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add another feature
+            </button>
+            <label htmlFor="feature-template" className="sr-only">
+              Add a feature from a template
+            </label>
+            <select
+              id="feature-template"
+              value=""
+              onChange={(e) => addTemplate(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 min-h-[40px] cursor-pointer"
+            >
+              <option value="" disabled>
+                Add from a template…
+              </option>
+              {FEATURE_TEMPLATES.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
         ) : (
           <span className="text-xs text-slate-500">Locked after mutual acceptance</span>
         )}

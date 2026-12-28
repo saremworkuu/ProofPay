@@ -59,6 +59,24 @@ export function signSessionToken(payload: AuthContext): string {
   );
 }
 
+/** Short-lived signed token for one purpose (e.g. the GitHub link "state"), bound to a user. */
+export function signPurposeToken(userId: string, purpose: string, minutes = 10): string {
+  return jwt.sign({ sub: userId, purpose, n: crypto.randomBytes(8).toString('hex') }, getJwtSecret(), {
+    expiresIn: minutes * 60,
+    algorithm: 'HS256',
+  });
+}
+
+/** Returns the user id if the token is valid, unexpired and for this purpose; otherwise null. */
+export function verifyPurposeToken(token: string, purpose: string): string | null {
+  try {
+    const payload = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] }) as { sub?: string; purpose?: string };
+    return payload.purpose === purpose && typeof payload.sub === 'string' ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header) return null;
